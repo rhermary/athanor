@@ -84,9 +84,13 @@ def _summary(cfg, sel):
     return [{"block": b["label"], "option": shown(sel.get("blocks", {}).get(b["id"]), b)} for b in xp["blocks"] if len(b["rows"]) > 1]
 
 
-def add(cfg, sel, mode="auto", count=None, manual=False, server=None):
+def add(cfg, sel, mode="auto", count=None, manual=False, server=None, min_free_gib=None):
     """Queue the selection: render its script now (the devices left open), for this machine or for `server` (its
-    name). Returns the item."""
+    name). min_free_gib: start on GPUs with that much memory free (shared with what runs there); None: on free GPUs
+    only (no process, under FREE_MIB used). Returns the item."""
+    need = float(min_free_gib) if min_free_gib not in (None, "") else None
+    if need is not None and not need > 0:
+        raise ValueError("minimum free memory: a number of GiB above 0, or empty for free GPUs only")
     if server and server == here(cfg):                  # the launcher runs there: no ssh, no copy of the project
         server = None
     sv = remote.server(cfg, server) if server else None
@@ -106,6 +110,7 @@ def add(cfg, sel, mode="auto", count=None, manual=False, server=None):
             "loop": sel.get("loop"), "devices_var": dvar, "mode": mode if dvar else "none",
             "count": n if mode == "auto" else len(fixed or []), "fixed": fixed if mode == "fixed" else None,
             "queued_value": value, "script": script, "status": "waiting", "manual": bool(manual),
+            "min_free_mib": int(need * 1024) if need and dvar else None,
             "server": server or None,                           # checked above (remote.server)
             "config": (table.get(cfg["project"]["config_var"]) or {}).get("value", "").strip(),
             "image": remote_launch.image_of(table),
@@ -138,16 +143,28 @@ def _machine(server, local):
 
 
 def _reserved(items, server, local=None):
-    """GPU index -> XP given it less than RESERVE_S ago, on `server` (None: this machine; `local`: the server this
-    machine is, the same GPUs)."""
+    """GPU index -> [(XP, MiB it asked for, or None: the whole GPU)] of the items given it less than RESERVE_S ago, on
+    `server` (None: this machine; `local`: the server this machine is, the same GPUs)."""
     now, out = time.time(), {}
     server = _machine(server, local)
     for it in items:
         if _machine(it.get("server"), local) == server and it.get("status") in ("starting", "started") \
                 and now - it.get("started_at", 0) < RESERVE_S:
             for g in it.get("gpus") or []:
-                out[g] = it["xp"]
+                out.setdefault(g, []).append((it["xp"], it.get("min_free_mib")))
     return out
+
+
+def _state(i, name, used, total, busy, reserved):
+    """A GPU for the queue. free: for an item that wants a whole GPU (no process, under FREE_MIB used, not given to an
+    item lately); avail_mib: for an item that asks for some free memory (its total minus what is used and what the
+    items given it lately asked for; 0 when one of them took the whole GPU)."""
+    res = reserved.get(i, [])
+    why = ("a process runs on it" if busy else f"{int(used)} MiB used" if used >= FREE_MIB
+           else f"just given to {', '.join(x for x, _ in res)}" if res else "")
+    avail = 0 if any(m is None for _, m in res) else max(0, int((total or 0) - used - sum(m for _, m in res)))
+    return {"index": i, "name": name, "free": not why, "why": why, "mem_used": used, "mem_total": total,
+            "avail_mib": avail, "given": [{"xp": x, "mib": m} for x, m in res]}
 
 
 _REMOTE_GPUS = {}                                # server -> (time, states, note): ssh is asked at most every CACHE_S
@@ -170,14 +187,8 @@ def server_gpu_states(cfg, items, server):
     if smi is None:
         return None, note
     reserved = _reserved(items, server)
-    out = []
-    for g in smi:
-        i, used = int(g["index"]), g.get("mem_used") or 0
-        why = ("a process runs on it" if g.get("processes") else f"{int(used)} MiB used" if used >= FREE_MIB
-               else f"just given to {reserved[i]}" if i in reserved else "")
-        out.append({"index": i, "name": g["name"], "free": not why, "why": why, "mem_used": used,
-                    "mem_total": g.get("mem_total")})
-    return out, ""
+    return [_state(int(g["index"]), g["name"], g.get("mem_used") or 0, g.get("mem_total"), bool(g.get("processes")),
+                   reserved) for g in smi], ""
 
 
 def gpu_states(items, local=None):
@@ -191,20 +202,20 @@ def gpu_states(items, local=None):
         return None, "GPUs of this machine unknown: nvidia-smi is not available"
     with_proc = {a["gpu_uuid"] for a in apps}
     reserved = _reserved(items, None, local)
-    out = []
-    for g in smi:
-        i, used = int(g["index"]), gpus._num(g["memory.used"]) or 0   # pylint: disable=protected-access
-        why = ("a process runs on it" if g["gpu_uuid"] in with_proc else f"{int(used)} MiB used" if used >= FREE_MIB
-               else f"just given to {reserved[i]}" if i in reserved else "")
-        out.append({"index": i, "name": g["name"], "free": not why, "why": why, "mem_used": used,
-                    "mem_total": gpus._num(g["memory.total"])})       # pylint: disable=protected-access
-    return out, ""
+    return [_state(int(g["index"]), g["name"], gpus._num(g["memory.used"]) or 0,  # pylint: disable=protected-access
+                   gpus._num(g["memory.total"]), g["gpu_uuid"] in with_proc, reserved)  # pylint: disable=protected-access
+            for g in smi], ""
 
 
-def _free_gpus(cfg, items, server=None):
-    """(free GPU indices or None, note), on this machine or on `server`."""
+def usable(g, need_mib=None):
+    """Whether GPU state `g` can take an item: free (a whole GPU), or with `need_mib` MiB available."""
+    return g["free"] if not need_mib else g["avail_mib"] >= need_mib
+
+
+def _free_gpus(cfg, items, server=None, need_mib=None):
+    """(indices of the GPUs an item can take, or None; note), on this machine or on `server`."""
     states, note = server_gpu_states(cfg, items, server) if server else gpu_states(items, here(cfg))
-    return (None, note) if states is None else ([g["index"] for g in states if g["free"]], "")
+    return (None, note) if states is None else ([g["index"] for g in states if usable(g, need_mib)], "")
 
 
 def _record(cfg, item, gpu_list):
@@ -288,14 +299,17 @@ def _devices_for(cfg, items, target, forced, devices):
         return idx, ""
     if target["mode"] == "none":
         return None, ""
-    free, note = _free_gpus(cfg, items, target.get("server"))
+    need_mib = target.get("min_free_mib")
+    free, note = _free_gpus(cfg, items, target.get("server"), need_mib)
     if free is None:
         if not forced:
             return WAIT, note
         return (target["fixed"] if target["mode"] == "fixed" else None), note
     gpu_list = _pick(target, free)
     if gpu_list is None and not forced:
-        need = target["fixed"] if target["mode"] == "fixed" else f"{target['count']} free GPU(s)"
+        mem = f" with {need_mib / 1024:g} GiB free" if need_mib else ""
+        need = (f"{target['fixed']}{mem}" if target["mode"] == "fixed"
+                else f"{target['count']} {'GPU(s)' + mem if need_mib else 'free GPU(s)'}")
         return WAIT, f"{where}waiting for {need}; free now: {free or 'none'}"
     if gpu_list is None:                                     # started by hand: the free ones, else what was queued
         gpu_list = free[:target["count"]] if target["mode"] == "auto" and free else (target["fixed"] or None)

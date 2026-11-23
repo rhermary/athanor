@@ -56,24 +56,34 @@
             { value: 'auto', label: 'Any free GPUs, as many as below' },
             ...(p.idx ? [{ value: 'fixed', label: `Exactly ${value}, when they are free` }] : [])] },
           { key: 'count', label: 'How many GPUs (any free ones)', value: String(p.n) },
+          { key: 'minfree', label: 'Minimum free memory per GPU (GiB)', value: '', placeholder: 'empty: free GPUs only',
+            hint: 'Empty: it waits for GPUs nothing runs on (under 512 MiB used). A number: it starts on GPUs with at least that much memory free, '
+              + 'next to what already runs there (the memory asked by items started in the last 5 minutes counts as used).' },
         ] : []),
       ],
       submitLabel: 'Add to Queue',
       onSubmit: async (v) => {
         const count = v.count === undefined ? undefined : Number(v.count);
         if (count !== undefined && !(count >= 1)) throw new Error('How many GPUs: a number, 1 or more');
-        const r = await api('/api/queue/add', { sel: st, mode: v.mode || 'auto', count, manual: v.when === 'manual', server });
+        const minfree = (v.minfree || '').trim();
+        if (minfree && !(Number(minfree) > 0)) throw new Error('Minimum free memory: a number of GiB above 0, or empty');
+        const r = await api('/api/queue/add', { sel: st, mode: v.mode || 'auto', count, manual: v.when === 'manual', server,
+          min_free_gib: minfree ? Number(minfree) : null });
         last = r.queue;
         badge();
         if (r.item.manual) { status(`Queued "${st.xp}" to start by hand: Queue > Start now`, false, { label: 'Show the queue', fn: open }); return; }
         const pos = last.items.filter((x) => x.status === 'waiting' && !x.manual && (x.server || '') === server).length;
-        status(`Queued "${st.xp}" (${pos === 1 ? 'first in line' : `#${pos} in line`}): it starts when ${r.item.mode === 'fixed' ? `GPUs ${r.item.devices_var ? value : ''} are` : r.item.mode === 'none' ? 'it is first' : `${r.item.count} GPU(s) are`} free`, false,
+        status(`Queued "${st.xp}" (${pos === 1 ? 'first in line' : `#${pos} in line`}): it starts when ${r.item.mode === 'fixed' ? `GPUs ${r.item.devices_var ? value : ''} are` : r.item.mode === 'none' ? 'it is first' : `${r.item.count} GPU(s) are`} free${r.item.min_free_mib ? ` (${gib(r.item.min_free_mib)} GiB each)` : ''}`, false,
           { label: 'Show the queue', fn: open });
       },
     });
   }
 
   /* ---------- the queue ---------- */
+
+  const gib = (mib) => String(Math.round(mib / 102.4) / 10);
+  // a GPU an item can take: free (a whole GPU), or with the memory it asks for available
+  const usable = (g, it) => (it.min_free_mib ? g.avail_mib >= it.min_free_mib : g.free);
 
   /* GPUs chosen in the queue window for each waiting item (until it starts); otherwise a suggestion */
   const chosen = {};
@@ -85,7 +95,7 @@
     for (const it of items.filter((x) => x.status === 'waiting')) {
       const where = it.server || '';
       const t = taken[where] || (taken[where] = new Set());
-      const free = (gpusOf(it.server) || []).filter((g) => g.free).map((g) => g.index);
+      const free = (gpusOf(it.server) || []).filter((g) => usable(g, it)).map((g) => g.index);
       if (chosen[it.id]) out[it.id] = chosen[it.id];
       else if (it.mode === 'fixed') out[it.id] = it.fixed || [];
       else out[it.id] = free.filter((g) => !t.has(g)).slice(0, it.count);
@@ -104,8 +114,9 @@
       return h('span', { class: 'q-gpus' }, h('span', { class: 'hint' }, 'GPUs:'), input);
     }
     return h('span', { class: 'q-gpus', role: 'group', 'aria-label': `GPUs to start ${it.xp} on` },
-      ...list.map((g) => h('button', { type: 'button', class: 'q-gpu ' + (g.free ? 'free' : 'busy'), 'aria-pressed': String(sel.includes(g.index)),
-        title: `GPU ${g.index} (${g.name}): ${g.free ? 'free' : g.why}; ${Math.round(g.mem_used)} / ${Math.round(g.mem_total)} MiB. Click to choose it for this item`,
+      ...list.map((g) => h('button', { type: 'button', class: 'q-gpu ' + (usable(g, it) ? 'free' : 'busy'), 'aria-pressed': String(sel.includes(g.index)),
+        title: `GPU ${g.index} (${g.name}): ${g.free ? 'free' : g.why}; ${Math.round(g.mem_used)} / ${Math.round(g.mem_total)} MiB used; ${gib(g.avail_mib)} GiB available`
+          + `${it.min_free_mib ? ` (this item asks for ${gib(it.min_free_mib)} GiB)` : ''}. Click to choose it for this item`,
         onclick: () => {
           const now = new Set(sel);
           if (now.has(g.index)) now.delete(g.index); else now.add(g.index);
@@ -128,7 +139,9 @@
 
   function itemRow(it, i, items, sugg) {
     const waiting = it.status === 'waiting';
-    const want = it.mode === 'fixed' ? `GPUs [${(it.fixed || []).join(', ')}]` : it.mode === 'none' ? 'No devices variable' : `${it.count} free GPU${it.count > 1 ? 's' : ''}`;
+    const mem = it.min_free_mib ? ` with ${gib(it.min_free_mib)} GiB free` : '';
+    const want = it.mode === 'fixed' ? `GPUs [${(it.fixed || []).join(', ')}]${mem}` : it.mode === 'none' ? 'No devices variable'
+      : `${it.count} ${mem ? `GPU${it.count > 1 ? 's' : ''}${mem}` : `free GPU${it.count > 1 ? 's' : ''}`}`;
     const given = it.devices != null && it.status !== 'waiting' ? ` → ${it.devices_var}=${it.devices}` : '';
     const btn = (label, action, title, cls = 'tiny') => h('button', { type: 'button', class: cls, title, onclick: () => act(action, it.id) }, label);
     return h('li', { class: 'q-item ' + it.status },
@@ -175,14 +188,14 @@
         h('button', { type: 'button', class: 'ghost', onclick: () => act(last.paused ? 'resume' : 'pause') }, last.paused ? 'Resume' : 'Pause'),
         done ? h('button', { type: 'button', class: 'ghost', title: 'Remove the started and failed items', onclick: () => act('clear') }, `Clear ${done} Done`) : '',
         h('button', { type: 'button', class: 'ghost', onclick: () => dlg.close() }, 'Close')),
-      h('p', { class: 'dlg-note' }, 'Items start one after the other, each when enough GPUs are free (no process, under 512 MiB used), on this machine or on the server they were queued for '
+      h('p', { class: 'dlg-note' }, 'Items start one after the other, each when enough GPUs are free (no process, under 512 MiB used; or, for an item that asks for it, with enough memory free), on this machine or on the server they were queued for '
         + '(each server has its own line; its GPUs are read over ssh); only the devices variable is set then. A GPU just given to an item counts as taken for 5 minutes. Manual items (✋) wait until you start them, '
         + 'and do not hold up the others. Start launches an item now on the GPUs selected next to it (a suggestion: click a GPU to change it). Add the current selection with "Add to queue" next to Launch.'),
       last.note ? h('p', { class: 'q-note' + (last.paused ? ' paused' : '') }, last.paused ? 'Paused: nothing starts until you resume.' + (last.note !== 'paused' ? ` ${last.note}` : '') : last.note) : '',
-      h('p', { class: 'q-gpuline hint' }, ...(last.gpus ? ['GPUs of this machine:', ...last.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: g.why || 'free' }, `${g.index} ${g.free ? 'free' : g.why}`))]
+      h('p', { class: 'q-gpuline hint' }, ...(last.gpus ? ['GPUs of this machine:', ...last.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: `${g.why || 'free'}; ${gib(g.avail_mib)} GiB available` }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available`))]
         : [last.gpus_note || ''])),
       ...Object.entries(last.server_gpus || {}).map(([name, x]) => h('p', { class: 'q-gpuline hint' }, ...(x.gpus
-        ? [`GPUs of ${name}:`, ...x.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: g.why || 'free' }, `${g.index} ${g.free ? 'free' : g.why}`))]
+        ? [`GPUs of ${name}:`, ...x.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: `${g.why || 'free'}; ${gib(g.avail_mib)} GiB available` }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available`))]
         : [x.note || `GPUs of ${name} unknown`]))),
       items.length ? h('ol', { class: 'q-list' }, ...items.map((it, i) => itemRow(it, i, items, sugg))) : h('p', { class: 'empty' }, 'The queue is empty.')));
   }

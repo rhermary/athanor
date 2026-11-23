@@ -814,13 +814,13 @@ def api_queue():
 
 @app.post("/api/queue/add")
 def api_queue_add():
-    """Queue the selection: body {sel, mode: auto | fixed, count, manual, server (to run it there)}. Its script is
+    """Queue the selection: body {sel, mode: auto | fixed, count, manual, server (to run it there), min_free_gib}. Its script is
     written now, the devices at start."""
     body = request.get_json(force=True)
     xpqueue.start_thread()
     try:
         item = xpqueue.add(core.load(), body["sel"], body.get("mode") or "auto", body.get("count"), bool(body.get("manual")),
-                           str(body.get("server") or "") or None)
+                           str(body.get("server") or "") or None, body.get("min_free_gib"))
     except (ValueError, KeyError) as err:
         return jsonify(error=str(err)), 400
     return jsonify(item={k: v for k, v in item.items() if k != "script"}, queue=xpqueue.view())
