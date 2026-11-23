@@ -52,25 +52,70 @@
         h('span', { class: 'hint' }, `pid ${c.pid}${c.age != null ? ` · open ${age(c.age)}` : ''}`),
         h('span', { class: 'sp' }), b),
       c.uses.length ? h('ul', { class: 'ssh-uses' }, ...c.uses.map((u) => h('li', {}, u))) : '',
+      h('div', { class: 'ssh-from hint' }, ...fromLine(c)),
       h('div', { class: 'ssh-effect hint' }, h('b', {}, `${label(c)}: `), c.effect),
-      h('details', { class: 'ssh-cmd' }, h('summary', {}, c.kind === 'command' ? 'Command' : 'Process'), h('code', {}, c.title || c.path)));
+      h('details', { class: 'ssh-cmd', 'data-key': 'cmd:' + c.id }, h('summary', {}, c.kind === 'command' ? 'Command' : 'Process'), h('code', {}, c.title || c.path)));
+  }
+
+  /* where a connection starts: the launcher's container (its ssh process, its control socket) -> the server */
+  function fromLine(c) {
+    const w = last.where, out = [h('b', {}, 'From: ')];
+    out.push(w.container ? `the launcher's container ${w.hostname} on ${w.server || w.host || 'this machine'}` : (w.server || w.hostname));
+    if (c.kind === 'command') out.push(', through the Connect socket of ', h('code', {}, c.server || '?'));
+    else if (c.path) out.push(' · socket ', h('code', {}, c.path), w.container ? ' (inside the container)' : '');
+    for (const t of c.tcp || []) out.push(' · TCP ', h('code', {}, `${t.local} → ${t.remote}`));
+    return out;
+  }
+
+  /* the ssh agent: the socket the launcher uses -> the relay (start.sh) -> the agents it can reach and their keys */
+  function agentBox() {
+    const r = last.relay, a = last.agent;
+    const keys = (ag) => h('ul', { class: 'ssh-keys' }, ...(ag.keys.length ? ag.keys.map((k) => h('li', {},
+      h('strong', {}, k.comment || '(no comment)'), ' ', h('span', { class: 'hint' }, k.type), ' ', h('code', {}, k.fingerprint)))
+      : [h('li', { class: 'hint' }, ag.answers ? 'no key in it' : 'does not answer')]));
+    const head = h('p', { class: 'q-note' + (a.ok ? '' : ' paused') }, a.text);
+    if (!r) return [head];
+    if (r.missing) {
+      return [head, h('p', { class: 'dlg-note' }, 'The relay that lends your agent writes no status (it is older than this view, or stopped): run ',
+        h('code', {}, 'start.sh agent'), ' in a terminal of the machine whose agent to lend, to see the agents and their keys here.')];
+    }
+    const used = r.agents.find((x) => x.used);
+    return [head,
+      h('p', { class: 'ssh-chain hint' }, h('b', {}, 'Chain: '), 'the launcher\'s ssh → ', h('code', {}, r.listen),
+        ` → relay (pid ${r.pid}, since ${r.started}) on ${r.container ? 'container ' : ''}${r.host} → `,
+        used ? h('span', {}, h('code', {}, used.path), ` (${used.text})`) : h('code', {}, r.agent)),
+      r.stale ? h('p', { class: 'q-note paused' }, `The relay's status was written ${age(r.age_s)} ago: it may have stopped. start.sh agent starts it again.`) : '',
+      h('details', { class: 'ssh-agents', 'data-key': 'agents', open: '' }, h('summary', {},
+        `Agents the relay can reach on ${r.host}: ${r.agents.filter((x) => x.answers).length} answer (read ${r.updated.slice(11)})`),
+      h('ul', { class: 'ssh-agent-list' }, ...r.agents.map((ag) => h('li', { class: ag.used ? 'used' : '' },
+        h('div', {}, ag.used ? h('span', { class: 'ssh-kind connect' }, 'Used') : '', ' ',
+          h('strong', {}, ag.kind === 'vscode' ? 'VS Code window' : 'Terminal (ssh -A)'),
+          ` · ${ag.text}${ag.since ? ` · since ${ag.since}` : ''}`,
+          ...(ag.peers || []).map((t) => h('span', {}, ' · TCP ', h('code', {}, `${t.remote} → ${t.local}`)))),
+        h('div', { class: 'hint' }, h('code', {}, ag.path)), keys(ag)))))];
   }
 
   function paint() {
     if (!dlg?.open) return;
     if (dlg.querySelector('button.armed')) return;           // a close is armed: keep its button
     const cs = last?.connections || [];
+    const opened = new Set([...dlg.querySelectorAll('details[data-key]')].filter((d) => d.open).map((d) => d.dataset.key));
+    const closed = new Set([...dlg.querySelectorAll('details[data-key]')].filter((d) => !d.open).map((d) => d.dataset.key));
     dlg.replaceChildren(h('div', { class: 'q-wrap' },
       h('div', { class: 'pk-head' }, h('h3', { id: 'ssh-title' }, 'SSH Connections'),
         h('span', { class: 'hint' }, last ? `${cs.length} open · read every 5 s` : ''),
         h('span', { class: 'sp' }),
         h('button', { type: 'button', class: 'ghost', onclick: () => dlg.close() }, 'Close')),
       err ? h('p', { class: 'q-note paused' }, err) : '',
-      last ? h('p', { class: 'q-note' + (last.agent.ok ? '' : ' paused') }, last.agent.text) : h('p', { class: 'empty' }, 'Reading the connections...'),
+      ...(last ? agentBox() : [h('p', { class: 'empty' }, 'Reading the connections...')]),
       h('p', { class: 'dlg-note' }, 'Each server has a Connect connection (Servers) and, once its GPUs were read, a GPU reader of its own. Closing a GPU reader is harmless; '
         + 'disconnecting stops what runs on that server from here. Open connections keep working without your ssh agent; new ones need it.'),
       last && !cs.length ? h('p', { class: 'empty' }, 'No ssh connection is open.') : '',
       cs.length ? h('ol', { class: 'q-list' }, ...cs.map(row)) : ''));
+    for (const d of dlg.querySelectorAll('details[data-key]')) {      // as they were before the refresh
+      if (opened.has(d.dataset.key)) d.open = true;
+      if (closed.has(d.dataset.key)) d.open = false;
+    }
   }
 
   function open() {

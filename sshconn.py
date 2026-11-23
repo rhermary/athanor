@@ -14,14 +14,18 @@ command. Closing a Connect connection is the Disconnect of the Servers view (app
 """
 import os
 import re
+import json
 import shlex
 import socket
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import actions
+import agent_relay
 import core
+import gpus
 import remote
 import sources
 
@@ -124,12 +128,35 @@ def _agent():
                                  "cannot open; the open ones keep working"}
 
 
+def _relay():
+    """What the agent relay (agent_relay.py, started by start.sh) says of the agents it can reach: its status file next
+    to the socket it lends (SSH_AUTH_SOCK + .json), or None. `stale`: not written for a while (the relay stopped, or
+    it is older than its status file: start.sh agent restarts it)."""
+    sock = os.environ.get("SSH_AUTH_SOCK")
+    if not sock:
+        return None
+    try:
+        st = json.loads(Path(sock + ".json").read_text())
+        age = time.time() - Path(sock + ".json").stat().st_mtime
+    except (OSError, ValueError):
+        return {"missing": True, "listen": sock}
+    return {**st, "stale": age > 3 * (st.get("every_s") or 20) + 10, "age_s": int(age)}
+
+
+def _where(cfg):
+    """Where the launcher's ssh runs: this container (or machine) and the server it is on."""
+    me = gpus.identify(core.active_servers(cfg))
+    return {"hostname": socket.gethostname(), "container": os.path.exists("/.dockerenv"), "server": me.get("server"),
+            "host": me.get("hostname"), "connect_dir": str(remote.CTL_DIR), "gpu_dir": str(GPU_DIR)}
+
+
 def _ident(p):
     return f"{p['pid']}:{p['start']}"
 
 
 def view(cfg):
-    """{agent, connections: [{id, kind, server, pid, age, path, title, uses: [text], effect}]}."""
+    """{agent, relay, where, connections: [{id, kind, server, pid, age, path, tcp: [{local, remote}], title,
+    uses: [text], effect}]}."""
     procs = _procs()
     by_pid = {p["pid"]: p for p in procs}
     used, out = set(), []
@@ -168,7 +195,9 @@ def view(cfg):
                     "age": p["age"], "path": "", "title": shlex.join(a), "uses": [], "effect": EFFECT["command"]})
     order = {"connect": 0, "gpu": 1, "command": 2, "other": 3}
     out.sort(key=lambda c: (order[c["kind"]], c["server"], c["pid"]))
-    return {"agent": _agent(), "connections": out}
+    for c in out:
+        c["tcp"] = agent_relay._tcp_peers(c["pid"])          # pylint: disable=protected-access
+    return {"agent": _agent(), "relay": _relay(), "where": _where(cfg), "connections": out}
 
 
 def close_steps(cfg, ident):
