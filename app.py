@@ -36,10 +36,11 @@ import picker
 import preview
 import results
 import sources
+import sshconn
 import xpconfigs
 
 LAUNCH_WAIT_S = 30  # how long a launch waits for the script before reporting "still running"
-PAGES = {"index.html", "app.js", "editors.js", "argpicker.js", "gpus.js", "results.js", "router.js", "queue.js", "servers.js", "jobs.js", "app.css", "favicon.svg", "favicon.ico", "apple-touch-icon.png"}
+PAGES = {"index.html", "app.js", "editors.js", "argpicker.js", "gpus.js", "results.js", "router.js", "queue.js", "servers.js", "jobs.js", "sshconn.js", "app.css", "favicon.svg", "favicon.ico", "apple-touch-icon.png"}
 
 app = Flask(__name__, static_folder=None)
 app.json.sort_keys = False  # key order matters (order of variables, XPs, options)
@@ -712,6 +713,24 @@ def api_servers_run():
         _CK.pop(sv["name"], None)
     out_extra = {"ckcatalog": ckcache.CATALOG or None} if body["action"] == "ck_read" else {}
     return jsonify(**out_extra, result={k: v for k, v in res.items() if k != "steps"}, steps=res["steps"], server=_server_view(sv, cfg))
+
+
+@app.get("/api/ssh")
+def api_ssh():
+    """The ssh connections open from here (sshconn.py) and whether your ssh agent answers."""
+    return jsonify(sshconn.view(core.load()))
+
+
+@app.post("/api/ssh/close")
+def api_ssh_close():
+    """Close a GPU reader connection or stop an ssh command: body {id} (from /api/ssh). Logged like the other actions."""
+    cfg = core.load()
+    try:
+        server, label, steps = sshconn.close_steps(cfg, request.get_json(force=True).get("id"))
+    except ValueError as err:
+        return jsonify(error=str(err)), 400
+    res = actions.run("ssh_close", server, f"{server or 'this machine'}: {label}", steps)
+    return jsonify(result={k: v for k, v in res.items() if k != "steps"}, steps=res["steps"], **sshconn.view(cfg))
 
 
 @app.get("/api/actions")
