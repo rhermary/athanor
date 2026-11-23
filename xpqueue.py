@@ -88,9 +88,7 @@ def add(cfg, sel, mode="auto", count=None, manual=False, server=None, min_free_g
     """Queue the selection: render its script now (the devices left open), for this machine or for `server` (its
     name). min_free_gib: start on GPUs with that much memory free (shared with what runs there); None: on free GPUs
     only (no process, under FREE_MIB used). Returns the item."""
-    need = float(min_free_gib) if min_free_gib not in (None, "") else None
-    if need is not None and not need > 0:
-        raise ValueError("minimum free memory: a number of GiB above 0, or empty for free GPUs only")
+    need_mib = _min_free_mib(min_free_gib)
     if server and server == here(cfg):                  # the launcher runs there: no ssh, no copy of the project
         server = None
     sv = remote.server(cfg, server) if server else None
@@ -110,7 +108,7 @@ def add(cfg, sel, mode="auto", count=None, manual=False, server=None, min_free_g
             "loop": sel.get("loop"), "devices_var": dvar, "mode": mode if dvar else "none",
             "count": n if mode == "auto" else len(fixed or []), "fixed": fixed if mode == "fixed" else None,
             "queued_value": value, "script": script, "status": "waiting", "manual": bool(manual),
-            "min_free_mib": int(need * 1024) if need and dvar else None,
+            "min_free_mib": need_mib if dvar else None,
             "server": server or None,                           # checked above (remote.server)
             "config": (table.get(cfg["project"]["config_var"]) or {}).get("value", "").strip(),
             "image": remote_launch.image_of(table),
@@ -369,9 +367,22 @@ def step(force_id=None, devices=None):
     return data
 
 
-def act(action, item_id=None, devices=None):
-    """remove | up | down | retry | start (now, `devices` optional) | manual | auto for an item; pause | resume |
-    clear (finished items) for the queue."""
+def _min_free_mib(gib):
+    """MiB from a number of GiB (None or empty: None, free GPUs only)."""
+    if gib in (None, ""):
+        return None
+    try:
+        need = float(gib)
+    except (TypeError, ValueError):
+        need = 0
+    if not need > 0:
+        raise ValueError("minimum free memory: a number of GiB above 0, or empty for free GPUs only")
+    return int(need * 1024)
+
+
+def act(action, item_id=None, devices=None, value=None):
+    """remove | up | down | retry | start (now, `devices` optional) | manual | auto | min_free (`value`: GiB, empty for
+    free GPUs only) for an item; pause | resume | clear (finished items) for the queue."""
     with _LOCK:
         data = _load()
         items = data["items"]
@@ -395,6 +406,10 @@ def act(action, item_id=None, devices=None):
                     items[i], items[j] = items[j], items[i]
         elif action in ("manual", "auto"):
             items[i]["manual"] = action == "manual"
+        elif action == "min_free":
+            if items[i]["status"] != "waiting" or items[i]["mode"] == "none":
+                raise ValueError("only a waiting item with a devices variable can change its memory")
+            items[i]["min_free_mib"] = _min_free_mib(value)
         elif action == "retry":
             items[i].update(status="waiting", output="", devices=None, gpus=[], path=None)
         elif action != "start":

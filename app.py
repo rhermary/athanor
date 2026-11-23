@@ -828,10 +828,11 @@ def api_queue_add():
 
 @app.post("/api/queue/act")
 def api_queue_act():
-    """Body {action: remove | up | down | retry | start | manual | auto | pause | resume | clear, id, devices}."""
+    """Body {action: remove | up | down | retry | start | manual | auto | min_free | pause | resume | clear, id, devices,
+    value (min_free: GiB)}."""
     body = request.get_json(force=True)
     try:
-        xpqueue.act(str(body.get("action")), body.get("id"), body.get("devices"))
+        xpqueue.act(str(body.get("action")), body.get("id"), body.get("devices"), body.get("value"))
     except ValueError as err:
         return jsonify(error=str(err)), 400
     return jsonify(xpqueue.view(True))

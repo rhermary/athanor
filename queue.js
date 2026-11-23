@@ -137,6 +137,26 @@
     paint();
   }
 
+  /* the minimum free memory of a waiting item, changed in place (Enter or leaving the field saves it) */
+  function memInput(it) {
+    const now = it.min_free_mib ? gib(it.min_free_mib) : '';
+    const input = h('input', { type: 'text', inputmode: 'decimal', class: 'mono q-memin', value: now, placeholder: 'whole GPU',
+      'aria-label': `Minimum free memory per GPU (GiB) for ${it.xp}`,
+      title: 'Minimum free memory per GPU, in GiB: it starts on GPUs with that much free, next to what runs there. Empty: GPUs nothing runs on' });
+    let sent = false;
+    const save = async () => {
+      const v = input.value.trim();
+      if (v === now || sent) return;
+      sent = true;
+      try { last = await api('/api/queue/act', { action: 'min_free', id: it.id, value: v }); status(v ? `${it.xp}: waits for ${v} GiB free per GPU` : `${it.xp}: waits for free GPUs`); }
+      catch (e) { status(e.message, true); input.value = now; sent = false; return; }
+      input.blur(); badge(); paint();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); input.value = now; input.blur(); } });
+    input.addEventListener('change', save);
+    return h('label', { class: 'q-mem hint' }, 'Min free ', input, ' GiB');
+  }
+
   function itemRow(it, i, items, sugg) {
     const waiting = it.status === 'waiting';
     const mem = it.min_free_mib ? ` with ${gib(it.min_free_mib)} GiB free` : '';
@@ -152,7 +172,8 @@
           h('b', {}, it.xp), ' ', h('span', { class: 'q-opt', title: 'Where it runs (Run on, when it was queued)' }, it.server ? `On ${it.server}` : 'This machine'),
           h('div', { class: 'q-opts' }, ...(it.options || []).map((o) => h('span', { class: 'q-opt' }, h('small', {}, o.block), ' ', o.option)),
             it.loop ? h('span', { class: 'q-opt loop', title: 'Command loop' }, it.loop) : '')),
-        h('div', { class: 'q-dev' }, h('span', {}, want), h('span', { class: 'hint' }, given), waiting ? gpuPicker(it, sugg[it.id] || []) : ''),
+        h('div', { class: 'q-dev' }, h('span', {}, want), h('span', { class: 'hint' }, given), waiting ? gpuPicker(it, sugg[it.id] || []) : '',
+          waiting && it.mode !== 'none' ? memInput(it) : ''),
         h('span', { class: 'q-status ' + it.status + (waiting && it.manual ? ' manual' : '') }, waiting && it.manual ? 'Manual' : STATUS[it.status] || it.status),
         h('div', { class: 'q-acts' },
           waiting && items.slice(0, i).some((x) => x.status === 'waiting') ? btn('↑', 'up', 'Earlier in the queue') : '',

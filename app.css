@@ -1083,3 +1083,5 @@ dialog.sshdlg { width: min(900px, 96vw); }
 .ssh-agent-list > li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .ssh-agent-list > li.used { border-color: var(--accent); }
 .ssh-keys { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+.q-mem { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; }
+.q-memin { width: 6.5em; padding: 1px 6px; font-size: 12px; }
