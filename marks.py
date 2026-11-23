@@ -6,7 +6,8 @@
   of the options it ran (each value of a list block looped over).
 - Queued: the items of the queue not started yet (waiting, starting), read from the queue itself (.queue.json):
   once started, an item is recorded as a launch.
-- By hand: a cell marked (or a launch mark cleared) in the page, per XP and selection (.cell-marks.json).
+- By hand: a cell marked (or a launch mark cleared) in the page, per XP and selection (.cell-marks.json). A clear
+  hides only the launches (and queue items) made before it: a launch after it marks the cell again.
 
 The page shows a mark on a cell that has no run yet: when the runs are in the database read, the mark is no longer
 shown (it is not deleted: the same cell of another database may still miss them).
@@ -87,13 +88,14 @@ RUN_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 def for_results(cfg, sel, conf, parents=None):
-    """{marks: [{cell: {dimension: value}, kind: launch | queued | manual, server, when, where}], cleared: [cells]} of the
+    """{marks: [{cell: {dimension: value}, kind: launch | queued | manual, server, when, where}], cleared: [{cell, when}]} of the
     selection. A launch's cell has every dimension that comes from a block, arranged in the table or not (the page
     compares the dimensions both cells have: a dimension left out of the arrangement matches any value). A dimension
     that does not come from a block (e.g. the adapters of the checkpoint a test loads) is set when the launch loops over
     run ids (a list block whose values are run ids) and `parents` ({run id: {dimension: value}}, results.parent_labels)
     knows them for that run id; else it is left out (any value). A mark on a value left out of the table (Values
-    Kept) is dropped. A cleared cell hides the launch marks it covers."""
+    Kept) is dropped. A cleared cell hides the launch and queued marks it covers made before it (a clear saved before
+    clears had a time hides them all)."""
     hide = {k: set(v) for k, v in (conf["layout"].get("hide") or {}).items()}
     by_block = [(d["name"], d["block"]) for d in conf["dimensions"] if d.get("block")]
     manual = _read(".cell-marks.json", {}).get(_key(sel["xp"], conf.get("selection")), {})
@@ -148,7 +150,12 @@ def for_results(cfg, sel, conf, parents=None):
                  "when": (it.get("created") or "")[:16].replace("T", " "), "where": it.get("status")} for c in cells(opts)]
     out += [{"cell": c["cell"], "kind": "manual", "when": c.get("when", "")}
             for c in manual.get("marked", []) if shown(c["cell"])]
-    return {"marks": out, "cleared": manual.get("cleared", [])}
+    return {"marks": out, "cleared": [_clear(c) for c in manual.get("cleared", [])]}
+
+
+def _clear(c):
+    """A stored clear as {cell, when}: stored before clears had a time, a bare cell (it hides every launch)."""
+    return c if isinstance(c.get("cell"), dict) else {"cell": c, "when": "9999"}
 
 
 def set_mark(sel, selection, cell, on):
@@ -163,9 +170,9 @@ def set_mark(sel, selection, cell, on):
         data = _read(".cell-marks.json", {})
         m = data.setdefault(key, {"marked": [], "cleared": []})
         m["marked"] = [c for c in m["marked"] if not same(c["cell"])]
-        m["cleared"] = [c for c in m["cleared"] if not same(c)]
+        m["cleared"] = [c for c in m["cleared"] if not same(_clear(c)["cell"])]
         if on:
             m["marked"].append({"cell": cell, "when": datetime.now().strftime("%Y-%m-%d %H:%M")})
         else:
-            m["cleared"].append(cell)
+            m["cleared"].append({"cell": cell, "when": datetime.now().strftime("%Y-%m-%d %H:%M")})
         _write(".cell-marks.json", data)

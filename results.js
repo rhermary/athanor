@@ -713,7 +713,8 @@
   function marksOf(vals) {
     const M2 = R.data.marks || { marks: [], cleared: [] };
     return M2.marks.filter((m) => compatible(m.cell, vals)
-      && (m.kind === 'manual' || !M2.cleared.some((c) => compatible(c, vals) && compatible(c, m.cell))));
+      && (m.kind === 'manual' || !M2.cleared.some((c) => compatible(c.cell || c, vals) && compatible(c.cell || c, m.cell)
+        && (m.when || '') <= (c.when || '9999'))));   // a clear hides what was launched (or queued) before it
   }
   async function toggleMark(vals, on) {
     try { await api('/api/report/mark', { sel: selq(), cell: vals, on }); } catch (e) { status(e.message, true); return; }
