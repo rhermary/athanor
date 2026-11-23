@@ -1043,3 +1043,14 @@ header #reload { padding: 5px 12px; font-size: 13px; border-radius: 8px; }
 .src-wrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .src-nofiles { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warn-ink, #93600a);
   background: color-mix(in srgb, #e0a100 16%, var(--panel)); white-space: nowrap; cursor: help; }
+
+/* reordering the options of a block: a handle on the left of each option */
+.rows.sortable .row { padding-left: 24px; }
+.rows.sortable .lb-row { padding-left: 24px; }
+.opt-grip { position: absolute; left: 3px; top: 50%; transform: translateY(-50%); z-index: 1; padding: 2px 3px; border-radius: 4px;
+  color: var(--mute); cursor: grab; font-size: 13px; line-height: 1; user-select: none; opacity: .45; }
+.item:hover .opt-grip, .opt-grip:focus-visible { opacity: 1; }
+.opt-grip:hover, .opt-grip:focus-visible { color: var(--ink); background: var(--bg); outline: 2px solid var(--accent); outline-offset: 0; }
+.item.opt-moving { opacity: .45; }
+.item.opt-before .row { box-shadow: 0 -3px 0 0 var(--accent); }
+.item.opt-after .row { box-shadow: 0 3px 0 0 var(--accent); }

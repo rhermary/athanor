@@ -799,6 +799,10 @@ async function editTemplate() {
 
 /* ---------- drawing ---------- */
 
+/* the handle to move an option of a block up or down (drag it, or arrow keys on it) */
+const optGrip = (bid, name) => h('span', { class: 'opt-grip', draggable: 'true', tabindex: '0', role: 'button', 'data-optgrip': name,
+  'aria-label': `Move the option ${name}`, title: 'Drag to reorder this option (or focus it and use the arrow keys)' }, '⡇');
+
 function pickerCard({ bid, label, tag, list, fixed, rows, selected, onPick, onAdd, onEdit, onBlock, onRemove, onDiff, footer, body }) {
   return h('div', { class: 'card', 'data-bid': bid ?? '' },
     h('div', { class: 'card-head' },
@@ -813,8 +817,9 @@ function pickerCard({ bid, label, tag, list, fixed, rows, selected, onPick, onAd
       onDiff && rows.length > 1 ? h('button', { class: 'tiny', type: 'button', title: 'Compare two options of this block: the variables and the config they give', onclick: onDiff }, 'Diff') : '',
       onBlock ? h('button', { class: 'tiny', type: 'button', title: 'Rename the block or change its path', onclick: onBlock }, 'Block') : '',
       onRemove && !fixed ? h('button', { class: 'tiny', type: 'button', title: 'Remove this block from the XP', onclick: onRemove }, 'Remove') : ''),
-    body || h('div', { class: 'rows' },
+    body || h('div', { class: 'rows' + (bid && !fixed && rows.length > 1 ? ' sortable' : '') },
       ...rows.map((r) => h('div', { class: 'item' + (r.loop ? ' loop-all' : ''), 'data-row': r.name, title: r.loop ? 'Runs the command loop once per value of the list' : null },
+        bid && !fixed && rows.length > 1 && !r.loop ? optGrip(bid, r.name) : '',
         h('button', { class: 'row', type: 'button', title: r.preview || '(empty)', 'aria-pressed': String(r.name === selected), onclick: () => onPick(r.name) },
           h('span', { class: 'name' }, r.name,
             r.norun ? h('span', { class: 'norun-badge', title: 'No run from the Results filter matches this option' + (r.norun.out ? ` (${r.norun.out} filtered out)` : '') + '. Delete it from Results > Runs, or with Edit.' }, 'No runs') : ''),
@@ -955,11 +960,11 @@ function listBody(b) {
     ? h('p', { class: 'lb-say loop' }, `The whole command loop runs once per ${looping ? '' : 'ticked '}value (`, h('b', {}, `${n}\u00d7`), '), as the outermost loop: ',
       h('code', {}, `$${name}`), ' becomes ', h('code', {}, `\${${lv}}`), '. See "show the loop" in Run.')
     : h('p', { class: 'lb-say' }, h('code', {}, name), ' = ', h('b', {}, picked[0]), all ? '. Tick more values to loop over them.' : '.');
-  const list = h('div', { class: 'rows lb-values' + (looping ? ' looping' : '') },
+  const list = h('div', { class: 'rows lb-values' + (looping ? ' looping' : '') + (values.length > 1 ? ' sortable' : '') },
     ...values.map((r) => {
       const it = b.items.find((x) => (x.label || x.value) === r.name) || { value: r.name };
       const on = picked.includes(r.name);
-      return h('div', { class: 'item', 'data-row': r.name },
+      return h('div', { class: 'item', 'data-row': r.name }, values.length > 1 ? optGrip(b.id, r.name) : '',
         h('button', { class: 'row lb-row' + (on ? ' on' : ''), type: 'button', role: all ? 'checkbox' : 'radio', 'aria-checked': String(on),
           title: `${name}=${it.value}` + (looping ? '\nClick to use only this value' : all ? '\nClick to tick / untick it' : ''), onclick: () => toggle(r.name) },
           h('span', { class: 'lb-tick', 'aria-hidden': 'true' }, on ? '\u2713' : ''),
@@ -1259,6 +1264,41 @@ async function dropVar(src, bid, row, move) {
   } catch (e) { status(e.message, true); }
 }
 
+/* ---------- moving options inside a block: drag the handle of an option (or arrow keys on it) ---------- */
+
+let movingOpt = null;                                   // {bid, name} of the option being dragged
+
+async function moveOption(bid, name, target, after) {
+  const b = blk(bid);
+  if (!b || b.kind === 'fixed') return;
+  const list = b.kind === 'list';
+  const names = list ? b.items.map((it) => it.label || it.value) : b.rows.map((r) => r.name);
+  const from = names.indexOf(name);
+  if (from < 0 || name === target) return;
+  const rest = names.filter((x) => x !== name);
+  const at = target == null ? Math.max(0, Math.min(rest.length, from + after)) : rest.indexOf(target) + (after ? 1 : 0);
+  rest.splice(at, 0, name);
+  if (rest.join('\u0000') === names.join('\u0000')) return;
+  try {
+    await commit((c) => {
+      const cb = blkIn(c, bid);
+      if (list) cb.items = rest.map((n) => cb.items.find((it) => (it.label || it.value) === n));
+      else cb.rows = rest.map((n) => cb.rows.find((r) => r.name === n));
+    }, { done: `Moved "${name}" to position ${rest.indexOf(name) + 1} in ${b.label}` });
+    const card = [...document.querySelectorAll('#strip .card[data-bid]')].find((x) => x.dataset.bid === bid);
+    [...(card?.querySelectorAll('.opt-grip') || [])].find((g) => g.dataset.optgrip === name)?.focus({ preventScroll: true });
+  } catch (e) { status(e.message, true); }
+}
+
+function optSpot(ev) {
+  const item = ev.target.closest?.('.item[data-row]');
+  const card = item?.closest('.card[data-bid]');
+  if (!item || !card || card.dataset.bid !== movingOpt?.bid || !item.querySelector('.opt-grip')) return null;
+  const r = item.getBoundingClientRect();
+  return { item, name: item.dataset.row, after: ev.clientY > r.top + r.height / 2 };
+}
+const clearOptMarks = () => document.querySelectorAll('.item.opt-before, .item.opt-after, .item.opt-moving').forEach((x) => x.classList.remove('opt-before', 'opt-after', 'opt-moving'));
+
 /* ---------- moving blocks: drag the grip of a card (or arrow keys on it) ---------- */
 
 let movingBlock = null;                                 // id of the block being dragged
@@ -1283,6 +1323,16 @@ async function moveBlock(bid, target, after) {
 
 const strip = $('#strip');
 strip.addEventListener('dragstart', (ev) => {
+  const og = ev.target.closest?.('.opt-grip');
+  if (og) {
+    ev.stopPropagation();
+    movingOpt = { bid: og.closest('.card').dataset.bid, name: og.dataset.optgrip };
+    ev.dataTransfer.setData('text/plain', movingOpt.name);
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setDragImage(og.closest('.item'), 16, 16);
+    og.closest('.item').classList.add('opt-moving');
+    return;
+  }
   const grip = ev.target.closest?.('.grip');
   if (!grip) return;
   movingBlock = grip.dataset.grip;
@@ -1293,9 +1343,17 @@ strip.addEventListener('dragstart', (ev) => {
 });
 strip.addEventListener('dragend', () => {
   movingBlock = null;
+  movingOpt = null;
+  clearOptMarks();
   document.querySelectorAll('.card.moving, .card.drop-before, .card.drop-after').forEach((c) => c.classList.remove('moving', 'drop-before', 'drop-after'));
 });
 strip.addEventListener('keydown', (ev) => {
+  const og = ev.target.closest?.('.opt-grip');
+  if (og && ['ArrowUp', 'ArrowDown'].includes(ev.key)) {
+    ev.preventDefault();
+    moveOption(og.closest('.card').dataset.bid, og.dataset.optgrip, null, ev.key === 'ArrowUp' ? -1 : 1);
+    return;
+  }
   const grip = ev.target.closest?.('.grip');
   if (!grip || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(ev.key)) return;
   ev.preventDefault();
@@ -1330,6 +1388,15 @@ document.addEventListener('dragover', (ev) => {
 ['dragend', 'drop'].forEach((t) => document.addEventListener(t, stopAutoScroll, true));
 
 strip.addEventListener('dragover', (ev) => {
+  if (movingOpt) {
+    const spot = optSpot(ev);
+    document.querySelectorAll('.item.opt-before, .item.opt-after').forEach((x) => x.classList.remove('opt-before', 'opt-after'));
+    if (!spot || spot.name === movingOpt.name) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    spot.item.classList.add(spot.after ? 'opt-after' : 'opt-before');
+    return;
+  }
   if (movingBlock) {
     const spot = blockSpot(ev);
     document.querySelectorAll('.card.drop-before, .card.drop-after').forEach((c) => c.classList.remove('drop-before', 'drop-after'));
@@ -1353,6 +1420,13 @@ strip.addEventListener('dragover', (ev) => {
 });
 strip.addEventListener('dragleave', (ev) => { if (!strip.contains(ev.relatedTarget)) clearDropMarks(); });
 strip.addEventListener('drop', (ev) => {
+  if (movingOpt) {
+    const spot = optSpot(ev), src = movingOpt;
+    movingOpt = null;
+    clearOptMarks();
+    if (spot && spot.name !== src.name) { ev.preventDefault(); moveOption(src.bid, src.name, spot.name, spot.after); }
+    return;
+  }
   if (movingBlock) {
     const spot = blockSpot(ev), bid = movingBlock;
     movingBlock = null;
