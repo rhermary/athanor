@@ -38,6 +38,29 @@ def plan(steps):
     return [{"label": s["label"], "display": s["display"]} for s in steps]
 
 
+def _run(argv, stdin, timeout):
+    """(rc, stdout, stderr) of a command; subprocess.TimeoutExpired after `timeout` s. Unlike subprocess.run, it does
+    not wait for the pipes after killing it: an ssh through a shared connection gives its pipes to the master, which
+    keeps them open until the remote command ends, however long that takes."""
+    p = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        so, se = p.communicate(input=stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        try:
+            p.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            for f in (p.stdout, p.stderr):
+                try:
+                    f.close()
+                except OSError:
+                    pass
+        p.wait(timeout=5)
+        raise
+    return p.returncode, so, se
+
+
 def run(kind, server, title, steps, meta=None):
     """Run the steps in order (stop at the first failure unless the step allows it), logging everything.
     Returns {id, kind, server, title, ok, steps: [{label, display, rc, out, err, secs}]}."""
@@ -61,9 +84,7 @@ def run(kind, server, title, steps, meta=None):
         t0, rc, so, se = time.time(), 0, "", ""
         try:
             if s["argv"]:
-                r = subprocess.run(s["argv"], capture_output=True, text=True, timeout=s["timeout"], check=False,
-                                   input=s["stdin"], stdin=None if s["stdin"] is not None else subprocess.DEVNULL)
-                rc, so, se = r.returncode, r.stdout, r.stderr
+                rc, so, se = _run(s["argv"], s["stdin"], s["timeout"])
             else:
                 so = s["fn"]() or ""
         except subprocess.TimeoutExpired:

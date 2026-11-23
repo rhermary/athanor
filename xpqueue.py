@@ -39,6 +39,7 @@ LAUNCH_WAIT_S = 30
 _LOCK = threading.RLock()
 _WAKE = threading.Event()
 _STARTED = False
+_ACTIVE = set()                                  # ids of the items this run of the launcher is launching (threads)
 
 
 def _path():
@@ -323,6 +324,7 @@ def _launch_remote(cfg, item, gpu_list):
     while): the item stays "starting" until the launch is done."""
     script, _ = _record(cfg, item, gpu_list)
     sv = remote.server(cfg, item["server"])
+    _ACTIVE.add(item["id"])
 
     def run():
         try:
@@ -340,6 +342,7 @@ def _launch_remote(cfg, item, gpu_list):
                 if it["id"] == item["id"]:
                     it.update(upd)
             _save(data)
+        _ACTIVE.discard(item["id"])
     threading.Thread(target=run, daemon=True, name=f"queue-{sv['name']}").start()
 
 
@@ -380,12 +383,22 @@ def _devices_for(cfg, items, target, forced, devices):
     return gpu_list, ""
 
 
+def _interrupted(items):
+    """Items left "starting" by a launch this run of the launcher is not doing (it restarted during the launch): failed,
+    so that they can be retried or removed."""
+    for it in items:
+        if it["status"] == "starting" and it["id"] not in _ACTIVE and time.time() - it.get("started_at", 0) > 60:
+            it.update(status="failed", output=(it.get("output") or "") + "\n(the launch was interrupted: the launcher "
+                      "restarted before it ended. Look in Jobs whether the job runs before Retry.)")
+
+
 def step(force_id=None, devices=None):
     """Start the first waiting (not manual) item of each server if its GPUs are free; or the item `force_id`, now,
     with `devices` ("[0, 1]") when given. Returns the queue."""
     cfg = core.load()
     with _LOCK:
         data = _load()
+        _interrupted(data["items"])
         waiting = [it for it in data["items"] if it["status"] == "waiting" and (force_id or not it.get("manual"))]
         if force_id:
             targets = [it for it in waiting if it["id"] == force_id][:1]
