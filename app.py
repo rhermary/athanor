@@ -354,7 +354,8 @@ def api_report_marks():
 
     def run():
         cfg = core.load()
-        return jsonify(marks.for_results(cfg, sel, results.report_config(cfg, sel)))
+        conf = results.report_config(cfg, sel)
+        return jsonify(marks.for_results(cfg, sel, conf, results.parent_labels(conf)))
     return _report_errors(run)
 
 

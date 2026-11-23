@@ -541,6 +541,27 @@ def _link_info(df, links):
     return out
 
 
+def parent_labels(conf, runs=None):
+    """{linked run id: {dimension: value}}: the values of the dimensions that do not come from a block, for each run a
+    link points to (e.g. the checkpoint a test loads), when every run of the selection linked to it has the same one.
+    For the marks: a launch looping over run ids (a list block) has, per run id, the values of those dimensions."""
+    links = conf.get("links") or []
+    names = [d["name"] for d in conf["dimensions"] if not d.get("block")]
+    if not links or not names:
+        return {}
+    if runs is None:
+        runs = T._records(_runs_df(conf))                   # pylint: disable=protected-access
+        T.label_runs(runs, conf["dimensions"])
+    seen = {}
+    for link in links:
+        for r in runs:
+            pid = r.get(f"{link['name']}.run_id")
+            if pid:
+                for n in names:
+                    seen.setdefault(pid, {}).setdefault(n, set()).add(r.get(n))
+    return {pid: {n: next(iter(v)) for n, v in d.items() if len(v) == 1 and None not in v} for pid, d in seen.items()}
+
+
 def report_preview(cfg, sel, dimensions=None, fresh=False):
     """Everything the page shows before the script runs: labelled runs, counts per value, summary, LaTeX."""
     conf = report_config(cfg, sel, dimensions, fresh)
@@ -580,7 +601,7 @@ def report_preview(cfg, sel, dimensions=None, fresh=False):
         except ValueError as err:
             excluded_error = str(err)
     return {"config": conf, "order": order, "counts": counts, "summary": s, "latex": T.latex_table(s, conf),
-            "marks": marks.for_results(cfg, sel, conf),
+            "marks": marks.for_results(cfg, sel, conf, parent_labels(conf, runs)),
             "runs": [record(r) for r in runs], "excluded": excluded, "excluded_error": excluded_error,
             "params": sorted(c for c in df.columns if c.startswith("params.")),
             "available_metrics": sorted(c[len("metrics."):] for c in df.columns if c.startswith("metrics.")),

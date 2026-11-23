@@ -14,6 +14,7 @@ shown (it is not deleted: the same cell of another database may still miss them)
 import itertools
 import json
 import os
+import re
 import threading
 from datetime import datetime
 
@@ -82,22 +83,50 @@ def _compatible(a, b):
     return all(a[k] == b[k] for k in a.keys() & b.keys())
 
 
-def for_results(cfg, sel, conf):
+RUN_ID = re.compile(r"^[0-9a-f]{32}$")
+
+
+def for_results(cfg, sel, conf, parents=None):
     """{marks: [{cell: {dimension: value}, kind: launch | queued | manual, server, when, where}], cleared: [cells]} of the
     selection. A launch's cell has every dimension that comes from a block, arranged in the table or not (the page
-    compares the dimensions both cells have: a dimension left out of the arrangement matches any value); a dimension
-    that does not come from a block is left out (any value). A mark on a value left out of the table (Values Kept) is
-    dropped. A cleared cell hides the launch marks it covers."""
+    compares the dimensions both cells have: a dimension left out of the arrangement matches any value). A dimension
+    that does not come from a block (e.g. the adapters of the checkpoint a test loads) is set when the launch loops over
+    run ids (a list block whose values are run ids) and `parents` ({run id: {dimension: value}}, results.parent_labels)
+    knows them for that run id; else it is left out (any value). A mark on a value left out of the table (Values
+    Kept) is dropped. A cleared cell hides the launch marks it covers."""
     hide = {k: set(v) for k, v in (conf["layout"].get("hide") or {}).items()}
     by_block = [(d["name"], d["block"]) for d in conf["dimensions"] if d.get("block")]
     manual = _read(".cell-marks.json", {}).get(_key(sel["xp"], conf.get("selection")), {})
     shown = lambda cell: not any(v in hide.get(k, ()) for k, v in cell.items())   # noqa: E731
+    parents = parents or {}
+    try:
+        xp_blocks = core.xp_of(cfg, sel["xp"])["blocks"]
+    except (ValueError, KeyError):
+        xp_blocks = []
+    # list blocks whose values are run ids (not dimensions themselves): option name -> run id
+    id_blocks = {b["id"]: {(it.get("label") or it["value"]): str(it["value"]) for it in b.get("items") or []}
+                 for b in xp_blocks if b.get("kind") == "list" and b["id"] not in {bid for _, bid in by_block}
+                 and any(RUN_ID.match(str(it.get("value", ""))) for it in b.get("items") or [])}
 
     def cells(opts):
         if not by_block:
             return []
-        combos = itertools.product(*[[v for v in opts.get(bid) or [] if v not in hide.get(n, ())] for n, bid in by_block])
-        return [dict(zip([n for n, _ in by_block], c)) for c in combos]
+        combos = [dict(zip([n for n, _ in by_block], c)) for c in
+                  itertools.product(*[[v for v in opts.get(bid) or [] if v not in hide.get(n, ())] for n, bid in by_block])]
+        for bid, ids in id_blocks.items():                 # per run id looped over: the values its runs have
+            chosen = opts.get(bid)
+            if not chosen:
+                continue
+            # a run id without any run read yet: its values are not known, those dimensions stay open (any value)
+            extra = [parents.get(ids.get(name, name)) or {} for name in chosen]
+            combos = [{**c, **e} for c in combos for e in extra if shown(e)]
+        out, seen = [], set()
+        for c in combos:                                   # once each (several run ids can give the same values)
+            k = json.dumps(c, sort_keys=True)
+            if k not in seen:
+                seen.add(k)
+                out.append(c)
+        return out
 
     out = []
     for rec in _read(".launches.json", []):
