@@ -87,6 +87,8 @@ def _summary(cfg, sel):
 def add(cfg, sel, mode="auto", count=None, manual=False, server=None):
     """Queue the selection: render its script now (the devices left open), for this machine or for `server` (its
     name). Returns the item."""
+    if server and server == here(cfg):                  # the launcher runs there: no ssh, no copy of the project
+        server = None
     sv = remote.server(cfg, server) if server else None
     table, _ = core.collect(cfg, sel)
     if (table.get("DEBUG") or {}).get("value", "0").strip() not in ("", "0"):
@@ -117,11 +119,31 @@ def add(cfg, sel, mode="auto", count=None, manual=False, server=None):
     return item
 
 
-def _reserved(items, server):
-    """GPU index -> XP given it less than RESERVE_S ago, on `server` (None: this machine)."""
+_HERE = [0.0, None]                              # (time, name of the server the launcher runs on): asked every minute
+
+
+def here(cfg):
+    """The server of the settings the launcher runs on (gpus.identify: its host name or address), or None."""
+    if time.time() - _HERE[0] > 60:
+        try:
+            _HERE[:] = [time.time(), gpus.identify(core.active_servers(cfg))["server"]]
+        except Exception:  # pylint: disable=broad-except  # unknown: the servers stay servers
+            _HERE[:] = [time.time(), None]
+    return _HERE[1]
+
+
+def _machine(server, local):
+    """The machine an item runs on: None for this one (no server, or the server the launcher runs on)."""
+    return None if (server or None) in (None, local) else server
+
+
+def _reserved(items, server, local=None):
+    """GPU index -> XP given it less than RESERVE_S ago, on `server` (None: this machine; `local`: the server this
+    machine is, the same GPUs)."""
     now, out = time.time(), {}
+    server = _machine(server, local)
     for it in items:
-        if (it.get("server") or None) == server and it.get("status") in ("starting", "started") \
+        if _machine(it.get("server"), local) == server and it.get("status") in ("starting", "started") \
                 and now - it.get("started_at", 0) < RESERVE_S:
             for g in it.get("gpus") or []:
                 out[g] = it["xp"]
@@ -133,7 +155,9 @@ CACHE_S = 10
 
 
 def server_gpu_states(cfg, items, server):
-    """As gpu_states, for the GPUs of another server (over ssh)."""
+    """As gpu_states, for the GPUs of another server (over ssh); of this machine when the launcher runs on `server`."""
+    if server == here(cfg):
+        return gpu_states(items, server)
     hit = _REMOTE_GPUS.get(server)
     if hit and time.time() - hit[0] < CACHE_S:
         smi, note = hit[1], hit[2]
@@ -156,7 +180,7 @@ def server_gpu_states(cfg, items, server):
     return out, ""
 
 
-def gpu_states(items):
+def gpu_states(items, local=None):
     """([{index, name, free, why, mem_used, mem_total}], note) of this machine's GPUs: nvidia-smi only (fast enough to
     be asked every few seconds). why: a process, memory used, or given to a queued item less than RESERVE_S ago."""
     try:
@@ -166,7 +190,7 @@ def gpu_states(items):
     if not smi:
         return None, "GPUs of this machine unknown: nvidia-smi is not available"
     with_proc = {a["gpu_uuid"] for a in apps}
-    reserved = _reserved(items, None)
+    reserved = _reserved(items, None, local)
     out = []
     for g in smi:
         i, used = int(g["index"]), gpus._num(g["memory.used"]) or 0   # pylint: disable=protected-access
@@ -179,7 +203,7 @@ def gpu_states(items):
 
 def _free_gpus(cfg, items, server=None):
     """(free GPU indices or None, note), on this machine or on `server`."""
-    states, note = server_gpu_states(cfg, items, server) if server else gpu_states(items)
+    states, note = server_gpu_states(cfg, items, server) if server else gpu_states(items, here(cfg))
     return (None, note) if states is None else ([g["index"] for g in states if g["free"]], "")
 
 
@@ -290,17 +314,28 @@ def step(force_id=None, devices=None):
         elif data["paused"]:
             targets = []
         else:
-            seen, targets = set(), []
-            for it in waiting:                               # the first of each server's line
-                if (it.get("server") or "") not in seen:
-                    seen.add(it.get("server") or "")
+            seen, targets, local = set(), [], here(cfg)
+            for it in waiting:                               # the first of each machine's line (this one: also
+                key = _machine(it.get("server"), local) or ""   # the items queued for the server it is)
+                if key not in seen:
+                    seen.add(key)
                     targets.append(it)
         if not targets:
             data["note"] = "paused" if data["paused"] and waiting else ""
             _save(data)
             return data
-        notes = []
+        notes, refused = [], None
         for target in targets:
+            try:
+                gone = target.get("server") and not remote.connected(remote.server(cfg, target["server"]))
+            except ValueError as err:                        # a server no longer in the settings
+                target.update(status="failed", output=str(err))
+                continue
+            if gone:
+                why = f"{target['server']}: not connected (Connect in Servers): its items wait"
+                notes.append(why)                            # waits: started when the connection is back
+                refused = why if force_id else refused
+                continue
             gpu_list, note = _devices_for(cfg, data["items"], target, bool(force_id), devices)
             if note:
                 notes.append(note)
@@ -315,7 +350,9 @@ def step(force_id=None, devices=None):
                 target.update(status="failed", output=f"{type(err).__name__}: {err}")
         data["note"] = " · ".join(notes)
         _save(data)
-        return data
+    if refused:
+        raise ValueError(refused)
+    return data
 
 
 def act(action, item_id=None, devices=None):
@@ -361,8 +398,8 @@ def view(with_gpus=False):
     out = {"paused": data["paused"], "note": data["note"], "poll_s": POLL_S, "reserve_s": RESERVE_S,
            "items": [{k: v for k, v in it.items() if k != "script"} for it in data["items"]]}
     if with_gpus:
-        out["gpus"], out["gpus_note"] = gpu_states(data["items"])
         cfg = core.load()
+        out["gpus"], out["gpus_note"] = gpu_states(data["items"], here(cfg))
         out["server_gpus"] = {}
         for name in dict.fromkeys(it["server"] for it in data["items"] if it.get("server") and it["status"] == "waiting"):
             states, note = server_gpu_states(cfg, data["items"], name)

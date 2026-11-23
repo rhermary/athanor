@@ -192,6 +192,28 @@ def _match(servers, hostname):
     return next((s for s in servers if s["name"].lower() == h or s["host"].lower().split(".")[0] == h), None)
 
 
+def _match_ip(servers, ips):
+    """The server whose host is one of `ips` (its name resolved), or None."""
+    ips = set(ips)
+    for s in servers:
+        try:
+            if socket.gethostbyname(s["host"]) in ips:
+                return s
+        except (OSError, KeyError):
+            continue
+    return None
+
+
+def _local_ips():
+    try:
+        return subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5, check=False).stdout.split()
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+
+
+CACHE_V = 2                                      # 2: a server is also recognised by its address (hostname -I)
+
+
 def _load_cache():
     try:
         return json.loads(CACHE_PATH().read_text())
@@ -208,23 +230,30 @@ def identify(servers, refresh=False):
         return {"server": None, "hostname": socket.gethostname(), "via": None, "how": "no nvidia-smi here", "gpus": False}
     cache = _load_cache()
     names = {s["name"] for s in servers}
-    if not refresh and cache.get("uuids") == uuids and (cache.get("server") in names or cache.get("server") is None):
+    if not refresh and cache.get("v") == CACHE_V and cache.get("uuids") == uuids \
+            and (cache.get("server") in names or cache.get("server") is None):
         return {**cache, "how": cache.get("how", "") + " (cached)", "gpus": True}
     hostname = socket.gethostname()
     found, via, how = _match(servers, hostname), None, "host name"
+    if found is None and not _in_docker():
+        found, how = _match_ip(servers, _local_ips()), "address"
     if found is None and _in_docker():
         gw = _gateway()
         user = next((s.get("user") for s in servers if s.get("user")), None) or os.environ.get("USER")
         if gw:
             target = {"host": gw, "port": 22, "user": user}
             try:
-                lines = ssh(target, "hostname; nvidia-smi --query-gpu=gpu_uuid --format=csv,noheader", timeout=10).split()
+                text = ssh(target, "hostname; nvidia-smi --query-gpu=gpu_uuid --format=csv,noheader; echo @@IPS; "
+                                   "hostname -I", timeout=10)
+                head, _, ips = text.partition("@@IPS")
+                lines = head.split()
                 if lines and set(lines[1:]) & set(uuids):
                     hostname, via, how = lines[0], target, f"docker host {gw} (same GPUs)"
-                    found = _match(servers, hostname)
+                    found = _match(servers, hostname) or _match_ip(servers, ips.split())
             except ValueError as err:
                 how = f"docker host {gw} not reachable: {err}"
-    out = {"server": found["name"] if found else None, "hostname": hostname, "via": via, "how": how, "uuids": uuids}
+    out = {"server": found["name"] if found else None, "hostname": hostname, "via": via, "how": how, "uuids": uuids,
+           "v": CACHE_V}
     try:
         CACHE_PATH().write_text(json.dumps(out, indent=1))
     except OSError:
