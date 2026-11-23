@@ -135,9 +135,9 @@ dialog.wide { width: min(820px, 94vw); }
 .dfield > label { display: grid; gap: 4px; }
 .dlg-note, .dlg-hint { margin: 0; font-size: 12px; color: var(--mute); }
 .pairs { display: grid; gap: 8px; }
-.pair { display: grid; grid-template-columns: 76px minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
+.pair { display: grid; grid-template-columns: 14px 76px minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
 .pair input { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 13px; }
-.pair-hint { grid-column: 2 / -1; font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--mute); word-break: break-all; }
+.pair-hint { grid-column: 3 / -1; font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--mute); word-break: break-all; }
 .pair-hint:empty { display: none; }
 header { flex-wrap: wrap; }
 .field { min-width: 0; }
@@ -207,7 +207,7 @@ dialog.picker { width: min(1000px, 96vw); }
 
 /* checks: what the program does with a variable (option dialog and picker) */
 .pairs-bar { display: flex; flex-wrap: wrap; gap: 8px; }
-.pair-check { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; color: var(--mute); padding: 4px 8px; border-radius: 6px; background: var(--bg); }
+.pair-check { grid-column: 3 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; color: var(--mute); padding: 4px 8px; border-radius: 6px; background: var(--bg); }
 .pair-check[hidden], .pair-check:empty { display: none; }
 .pair-status { align-self: start; height: 31px; padding: 0 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--mute); font: 700 10px/1 system-ui, sans-serif; letter-spacing: .04em; cursor: pointer; white-space: nowrap; }
 .pair-status:disabled { cursor: default; border-style: dashed; }
@@ -1054,3 +1054,13 @@ header #reload { padding: 5px 12px; font-size: 13px; border-radius: 8px; }
 .item.opt-moving { opacity: .45; }
 .item.opt-before .row { box-shadow: 0 -3px 0 0 var(--accent); }
 .item.opt-after .row { box-shadow: 0 3px 0 0 var(--accent); }
+
+/* reordering the variables: of an option in its card (drag one onto another), and in the editor (a handle per variable) */
+.bv.var-before { box-shadow: 0 -3px 0 0 var(--accent); }
+.bv.var-after { box-shadow: 0 3px 0 0 var(--accent); }
+.pair-grip { align-self: start; padding-top: 7px; color: var(--mute); cursor: grab; font-size: 13px; line-height: 1; user-select: none; text-align: center; opacity: .5; }
+.pair:hover .pair-grip, .pair-grip:focus-visible { opacity: 1; }
+.pair-grip:hover, .pair-grip:focus-visible { color: var(--ink); outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+.pair.pair-moving { opacity: .45; }
+.pair.pair-before { box-shadow: 0 -3px 0 0 var(--accent); }
+.pair.pair-after { box-shadow: 0 3px 0 0 var(--accent); }

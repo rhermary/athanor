@@ -93,7 +93,20 @@ function pairsField(f) {
     const upd = () => { hint.textContent = f.resolve && ki.value.trim() ? f.resolve(ki.value.trim()) : ''; };
     ki.addEventListener('input', () => { upd(); changed(); }); upd();
     vi.addEventListener('input', changed);
-    const row = h('div', { class: 'pair' }, status, ki, vi,
+    const grip = h('span', { class: 'pair-grip', draggable: 'true', tabindex: '0', role: 'button', 'aria-label': 'Move this variable',
+      title: 'Drag to reorder (or focus it and use the arrow keys)' }, '\u283f');
+    grip.addEventListener('dragstart', (ev) => { box._moving = row; row.classList.add('pair-moving'); ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', ki.value); ev.dataTransfer.setDragImage(row, 10, 10); });
+    grip.addEventListener('dragend', () => { box._moving = null; row.classList.remove('pair-moving'); box.querySelectorAll('.pair').forEach((r) => r.classList.remove('pair-before', 'pair-after')); });
+    grip.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return;
+      ev.preventDefault();
+      const other = ev.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
+      if (!other || !other.classList.contains('pair')) return;
+      if (ev.key === 'ArrowUp') box.insertBefore(row, other); else box.insertBefore(other, row);
+      grip.focus();
+      changed();
+    });
+    const row = h('div', { class: 'pair' }, grip, status, ki, vi,
       h('button', { type: 'button', class: 'tiny', 'aria-label': 'Remove variable', onclick: () => { row.remove(); changed(); } }, 'x'), hint, check);
     row._get = () => [ki.value.trim(), vi.value];
     row._check = check;
@@ -101,6 +114,29 @@ function pairsField(f) {
     if (box._open.has(k)) { check.hidden = false; status.setAttribute('aria-expanded', 'true'); }
     box.insertBefore(row, bar);
   };
+  // reordering: a variable dragged by its handle is dropped before / after another one
+  const pairAt = (ev) => {
+    const r = ev.target.closest?.('.pair');
+    if (!r || !box._moving || r === box._moving || r.parentNode !== box) return null;
+    const b = r.getBoundingClientRect();
+    return { r, after: ev.clientY > b.top + b.height / 2 };
+  };
+  box.addEventListener('dragover', (ev) => {
+    if (!box._moving) return;
+    box.querySelectorAll('.pair').forEach((r) => r.classList.remove('pair-before', 'pair-after'));
+    const at = pairAt(ev);
+    if (!at) return;
+    ev.preventDefault();
+    at.r.classList.add(at.after ? 'pair-after' : 'pair-before');
+  });
+  box.addEventListener('drop', (ev) => {
+    const at = pairAt(ev), moving = box._moving;
+    box.querySelectorAll('.pair').forEach((r) => r.classList.remove('pair-before', 'pair-after'));
+    if (!at || !moving) return;
+    ev.preventDefault();
+    box.insertBefore(moving, at.after ? at.r.nextSibling : at.r);
+    changed();
+  });
   const addBtn = h('button', { type: 'button', class: 'ghost', onclick: () => add() }, '+ Variable');
   const bar = h('div', { class: 'pairs-bar' }, addBtn,
     ...(f.actions || []).map((a) => h('button', { type: 'button', class: 'ghost', title: a.title || '', onclick: () => a.onclick(box) }, a.label)));

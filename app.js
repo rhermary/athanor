@@ -561,9 +561,11 @@ function blockVars(b) {
     const bad = !over && c && (c.level === 'error' || c.level === 'warn') ? c.level : '';
     const shown = b.path && full.startsWith(b.path) && full !== b.path ? full.slice(b.path.length).split(cfg.project.env_sep).filter((x) => x && x !== 'INIT_ARGS').join('.').toLowerCase() : short2(full);
     const flat = raw.replace(/\s+/g, ' ').trim();
-    const el = h('div', { class: `bv ${scope} ${bad}` + (over ? ' over' : ''), draggable: 'true',
+    const sortable = b.kind !== 'list' && entries.length > 1;
+    const el = h('div', { class: `bv ${scope} ${bad}` + (over ? ' over' : ''), draggable: 'true', 'data-full': full,
       title: `${full}=${raw}\n${SCOPE_TITLE[scope]}` + (over ? `\nOverridden by ${e.source}` : '') + (c?.notes?.length && !over ? '\n\n' + c.notes.join('\n') : '')
-        + '\n\nDrag onto an option of any block to copy it there (hold Shift to move it).' },
+        + '\n\nDrag onto an option of any block to copy it there (hold Shift to move it)'
+        + (sortable ? ', or onto another variable of this list to reorder them.' : '.') },
       h('small', { class: 'bv-scope' }, SCOPE_TEXT[scope]), h('b', {}, shown), h('code', {}, flat),
       over ? h('small', { class: 'flag' }, 'Overridden') : bad ? h('small', { class: 'flag' }, bad === 'error' ? 'Ignored / rejected' : 'Check') : '');
     el.addEventListener('dragstart', (ev) => {
@@ -572,7 +574,7 @@ function blockVars(b) {
       ev.dataTransfer.effectAllowed = 'copyMove';
       document.body.classList.add('dragging-var');
     });
-    el.addEventListener('dragend', () => { dragged = null; document.body.classList.remove('dragging-var'); clearDropMarks(); });
+    el.addEventListener('dragend', () => { dragged = null; document.body.classList.remove('dragging-var'); clearDropMarks(); clearVarMarks(); });
     return el;
   });
 }
@@ -1239,6 +1241,34 @@ function dropSpot(ev) {
   return { card, item, bid: card.dataset.bid, row: item ? item.dataset.row : st.blocks[card.dataset.bid] };
 }
 
+/* reorder the variables of an option: `full` before / after `target` (full names), in the option `row` of block `bid` */
+async function moveVar(bid, row, full, target, after) {
+  const b = blk(bid);
+  if (!b || b.kind === 'list' || full === target) return;
+  try {
+    await commit((c) => {
+      const r = blkIn(c, bid).rows.find((x) => x.name === row);
+      const keys = Object.keys(r.vars);
+      const kf = keys.find((k) => fullName(b, k) === full), kt = keys.find((k) => fullName(b, k) === target);
+      if (!kf || !kt) return;
+      const rest = keys.filter((k) => k !== kf);
+      rest.splice(rest.indexOf(kt) + (after ? 1 : 0), 0, kf);
+      r.vars = Object.fromEntries(rest.map((k) => [k, r.vars[k]]));
+    }, { done: `Moved ${short2(full)} ${after ? 'after' : 'before'} ${short2(target)} in "${row}" (${b.label})` });
+  } catch (e) { status(e.message, true); }
+}
+
+/* the variable of the same option a dragged variable is over: reorder rather than copy */
+function varSpot(ev) {
+  const bv = ev.target.closest?.('.card-vars .bv[data-full]');
+  const card = bv?.closest('.card[data-bid]');
+  if (!bv || !dragged || !card || card.dataset.bid !== dragged.bid || blk(dragged.bid)?.kind === 'list') return null;
+  if (selectedRow(blk(dragged.bid))[1] !== dragged.row) return null;
+  const r = bv.getBoundingClientRect();
+  return { bv, full: bv.dataset.full, after: ev.clientY > r.top + r.height / 2 };
+}
+const clearVarMarks = () => document.querySelectorAll('.bv.var-before, .bv.var-after').forEach((x) => x.classList.remove('var-before', 'var-after'));
+
 async function dropVar(src, bid, row, move) {
   if (src.bid === bid && src.row === row) return;
   if (blk(bid)?.kind === 'list' || blk(src.bid)?.kind === 'list') {
@@ -1407,6 +1437,16 @@ strip.addEventListener('dragover', (ev) => {
     return;
   }
   if (!dragged) return;
+  clearVarMarks();
+  const vs = varSpot(ev);
+  if (vs) {                                             // onto a variable of the same option: reorder
+    clearDropMarks();
+    if (vs.full === dragged.full) { ev.dataTransfer.dropEffect = 'none'; return; }
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    vs.bv.classList.add(vs.after ? 'var-after' : 'var-before');
+    return;
+  }
   const spot = dropSpot(ev);
   clearDropMarks();
   if (!spot || (spot.bid === dragged.bid && spot.row === dragged.row)) { ev.dataTransfer.dropEffect = 'none'; return; }
@@ -1432,6 +1472,14 @@ strip.addEventListener('drop', (ev) => {
     movingBlock = null;
     document.querySelectorAll('.card.moving, .card.drop-before, .card.drop-after').forEach((c) => c.classList.remove('moving', 'drop-before', 'drop-after'));
     if (spot && spot.bid !== bid) { ev.preventDefault(); moveBlock(bid, spot.bid, spot.after); }
+    return;
+  }
+  const vs = dragged && varSpot(ev);
+  clearVarMarks();
+  if (vs) {
+    const src = dragged;
+    clearDropMarks();
+    if (vs.full !== src.full) { ev.preventDefault(); moveVar(src.bid, src.row, src.full, vs.full, vs.after); }
     return;
   }
   const spot = dragged && dropSpot(ev);
