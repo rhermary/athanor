@@ -84,6 +84,8 @@
   const gib = (mib) => String(Math.round(mib / 102.4) / 10);
   // a GPU an item can take: free (a whole GPU), or with the memory it asks for available
   const usable = (g, it) => (it.min_free_mib ? g.avail_mib >= it.min_free_mib : g.free);
+  const memTitle = (g) => `${g.why || 'free'}. ${gib(g.avail_mib)} GiB available = ${gib(g.mem_total)} total - ${gib(g.mem_used)} used`
+    + (g.asked_mib ? ` - ${gib(Math.max(0, g.asked_mib - g.mine_mib))} not yet used of the ${gib(g.asked_mib)} GiB your running jobs asked for (your processes use ${gib(g.mine_mib)})` : '');
 
   /* GPUs chosen in the queue window for each waiting item (until it starts); otherwise a suggestion */
   const chosen = {};
@@ -209,14 +211,14 @@
         h('button', { type: 'button', class: 'ghost', onclick: () => act(last.paused ? 'resume' : 'pause') }, last.paused ? 'Resume' : 'Pause'),
         done ? h('button', { type: 'button', class: 'ghost', title: 'Remove the started and failed items', onclick: () => act('clear') }, `Clear ${done} Done`) : '',
         h('button', { type: 'button', class: 'ghost', onclick: () => dlg.close() }, 'Close')),
-      h('p', { class: 'dlg-note' }, 'Items start one after the other, each when enough GPUs are free (no process, under 512 MiB used; or, for an item that asks for it, with enough memory free), on this machine or on the server they were queued for '
+      h('p', { class: 'dlg-note' }, 'Items start one after the other, each when enough GPUs are free (no process, under 512 MiB used; or, for an item that asks for it, with enough memory free: what your running jobs asked for counts as used until they finish), on this machine or on the server they were queued for '
         + '(each server has its own line; its GPUs are read over ssh); only the devices variable is set then. A GPU just given to an item counts as taken for 5 minutes. Manual items (✋) wait until you start them, '
         + 'and do not hold up the others. Start launches an item now on the GPUs selected next to it (a suggestion: click a GPU to change it). Add the current selection with "Add to queue" next to Launch.'),
       last.note ? h('p', { class: 'q-note' + (last.paused ? ' paused' : '') }, last.paused ? 'Paused: nothing starts until you resume.' + (last.note !== 'paused' ? ` ${last.note}` : '') : last.note) : '',
-      h('p', { class: 'q-gpuline hint' }, ...(last.gpus ? ['GPUs of this machine:', ...last.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: `${g.why || 'free'}; ${gib(g.avail_mib)} GiB available` }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available`))]
+      h('p', { class: 'q-gpuline hint' }, ...(last.gpus ? ['GPUs of this machine:', ...last.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: memTitle(g) }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available${g.asked_mib ? ` (${gib(g.asked_mib)} GiB held by your jobs)` : ''}`))]
         : [last.gpus_note || ''])),
       ...Object.entries(last.server_gpus || {}).map(([name, x]) => h('p', { class: 'q-gpuline hint' }, ...(x.gpus
-        ? [`GPUs of ${name}:`, ...x.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: `${g.why || 'free'}; ${gib(g.avail_mib)} GiB available` }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available`))]
+        ? [`GPUs of ${name}:`, ...x.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: memTitle(g) }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available${g.asked_mib ? ` (${gib(g.asked_mib)} GiB held by your jobs)` : ''}`))]
         : [x.note || `GPUs of ${name} unknown`]))),
       items.length ? h('ol', { class: 'q-list' }, ...items.map((it, i) => itemRow(it, i, items, sugg))) : h('p', { class: 'empty' }, 'The queue is empty.')));
   }

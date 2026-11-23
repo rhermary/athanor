@@ -14,6 +14,7 @@ The queue is kept next to the settings (.queue.json) and checked every POLL_S se
 once when it changes. Items run in order: the first waiting item blocks the ones after it. A manual item is never
 started by the queue (and blocks nothing): it waits for "Start now", which can also be given the devices to use.
 """
+import getpass
 import json
 import os
 import re
@@ -140,29 +141,73 @@ def _machine(server, local):
     return None if (server or None) in (None, local) else server
 
 
+CONTAINER = re.compile(r"\b[0-9a-f]{64}\b")          # docker start prints the full id of the job's container
+_RUNNING = {}                                    # machine (None: this one) -> (time, {container ids} or None)
+RUNNING_S = 15
+
+
+def _running(server):
+    """The ids of the containers running on this machine (server None) or on `server` (over its Connect connection),
+    asked at most every RUNNING_S; None when unknown (not connected, no docker)."""
+    hit = _RUNNING.get(server)
+    if hit and time.time() - hit[0] < RUNNING_S:
+        return hit[1]
+    try:
+        if server is None:
+            argv = ["docker", "ps", "-q", "--no-trunc"]
+        else:
+            sv = remote.server(core.load(), server)
+            argv = remote.ssh_argv(sv, "docker ps -q --no-trunc") if remote.connected(sv) else None
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False,
+                           stdin=subprocess.DEVNULL) if argv else None
+        ids = set(r.stdout.split()) if r is not None and r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        ids = None
+    _RUNNING[server] = (time.time(), ids)
+    return ids
+
+
+def _job_runs(it, local):
+    """Whether the job of a started item still runs: its container (from the launch output) is running. Unknown
+    (no container id, the machine not reachable): for RESERVE_S after the start."""
+    cid = it.get("container") or next(iter(CONTAINER.findall(it.get("output") or "")), None)
+    ids = _running(_machine(it.get("server"), local)) if cid else None
+    if ids is None:
+        return time.time() - it.get("started_at", 0) < RESERVE_S
+    return cid in ids
+
+
 def _reserved(items, server, local=None):
-    """GPU index -> [(XP, MiB it asked for, or None: the whole GPU)] of the items given it less than RESERVE_S ago, on
-    `server` (None: this machine; `local`: the server this machine is, the same GPUs)."""
+    """GPU index -> [(XP, MiB it asked for, or None: the whole GPU)] of the items given it, on `server` (None: this
+    machine; `local`: the server this machine is, the same GPUs): an item that asked for some memory holds it as long
+    as its job runs; one that took whole GPUs, for RESERVE_S (then its processes show)."""
     now, out = time.time(), {}
     server = _machine(server, local)
     for it in items:
-        if _machine(it.get("server"), local) == server and it.get("status") in ("starting", "started") \
-                and now - it.get("started_at", 0) < RESERVE_S:
-            for g in it.get("gpus") or []:
-                out.setdefault(g, []).append((it["xp"], it.get("min_free_mib")))
+        if _machine(it.get("server"), local) != server or it.get("status") not in ("starting", "started"):
+            continue
+        if it.get("min_free_mib") and it["status"] == "started" and not _job_runs(it, local):
+            continue
+        if not it.get("min_free_mib") and now - it.get("started_at", 0) >= RESERVE_S:
+            continue
+        for g in it.get("gpus") or []:
+            out.setdefault(g, []).append((it["xp"], it.get("min_free_mib")))
     return out
 
 
-def _state(i, name, used, total, busy, reserved):
+def _state(i, name, used, total, busy, reserved, mine=0):
     """A GPU for the queue. free: for an item that wants a whole GPU (no process, under FREE_MIB used, not given to an
-    item lately); avail_mib: for an item that asks for some free memory (its total minus what is used and what the
-    items given it lately asked for; 0 when one of them took the whole GPU)."""
+    item lately); avail_mib: for an item that asks for some free memory: the total, minus what the others use (used
+    minus `mine`: your processes), minus what your jobs on it asked for, or use when it is more (an item that took the
+    whole GPU lately: 0)."""
     res = reserved.get(i, [])
+    asked = [m for _, m in res if m]
     why = ("a process runs on it" if busy else f"{int(used)} MiB used" if used >= FREE_MIB
            else f"just given to {', '.join(x for x, _ in res)}" if res else "")
-    avail = 0 if any(m is None for _, m in res) else max(0, int((total or 0) - used - sum(m for _, m in res)))
+    avail = 0 if any(m is None for _, m in res) else max(0, int((total or 0) - used - max(0, sum(asked) - mine)))
     return {"index": i, "name": name, "free": not why, "why": why, "mem_used": used, "mem_total": total,
-            "avail_mib": avail, "given": [{"xp": x, "mib": m} for x, m in res]}
+            "avail_mib": avail, "mine_mib": mine, "asked_mib": sum(asked),
+            "given": [{"xp": x, "mib": m} for x, m in res]}
 
 
 _REMOTE_GPUS = {}                                # server -> (time, states, note): ssh is asked at most every CACHE_S
@@ -185,8 +230,10 @@ def server_gpu_states(cfg, items, server):
     if smi is None:
         return None, note
     reserved = _reserved(items, server)
+    me = (remote.server(cfg, server).get("user") or getpass.getuser())
     return [_state(int(g["index"]), g["name"], g.get("mem_used") or 0, g.get("mem_total"), bool(g.get("processes")),
-                   reserved) for g in smi], ""
+                   reserved, sum(p.get("mem") or 0 for p in g.get("processes") or [] if p.get("user") == me))
+            for g in smi], ""
 
 
 def gpu_states(items, local=None):
@@ -200,9 +247,26 @@ def gpu_states(items, local=None):
         return None, "GPUs of this machine unknown: nvidia-smi is not available"
     with_proc = {a["gpu_uuid"] for a in apps}
     reserved = _reserved(items, None, local)
+    mine = _mine_local(apps) if reserved else {}
     return [_state(int(g["index"]), g["name"], gpus._num(g["memory.used"]) or 0,  # pylint: disable=protected-access
-                   gpus._num(g["memory.total"]), g["gpu_uuid"] in with_proc, reserved)  # pylint: disable=protected-access
+                   gpus._num(g["memory.total"]), g["gpu_uuid"] in with_proc, reserved,  # pylint: disable=protected-access
+                   mine.get(g["gpu_uuid"], 0))
             for g in smi], ""
+
+
+def _mine_local(apps):
+    """GPU uuid -> MiB used by your processes on this machine's GPUs (their owners: ps here, else on the docker host,
+    cached per process); a process whose owner is unknown counts as someone else's."""
+    try:
+        me = gpus.identify(core.active_servers(core.load()))
+        procs, _, _ = gpus._owners(("local",), [a["pid"] for a in apps], me.get("via"))  # pylint: disable=protected-access
+    except Exception:  # pylint: disable=broad-except
+        return {}
+    out, uid = {}, str(os.getuid())
+    for a in apps:
+        if (procs.get(a["pid"]) or {}).get("uid") == uid:
+            out[a["gpu_uuid"]] = out.get(a["gpu_uuid"], 0) + (gpus._num(a["used_gpu_memory"]) or 0)  # pylint: disable=protected-access
+    return out
 
 
 def usable(g, need_mib=None):
@@ -248,7 +312,8 @@ def _launch(cfg, item, gpu_list):
         item.update(status="started", output="(still running after the launch wait)")
         marks.record_launch(cfg, {"xp": item["xp"], "blocks": item.get("blocks") or {}}, None, item.get("path", ""))
         return
-    item.update(status="started" if proc.returncode == 0 else "failed", returncode=proc.returncode, output=out[-4000:])
+    item.update(status="started" if proc.returncode == 0 else "failed", returncode=proc.returncode, output=out[-4000:],
+                container=next(iter(CONTAINER.findall(out)), None))
     if proc.returncode == 0:
         marks.record_launch(cfg, {"xp": item["xp"], "blocks": item.get("blocks") or {}}, None, item.get("path", ""))
 
@@ -262,8 +327,9 @@ def _launch_remote(cfg, item, gpu_list):
     def run():
         try:
             res, folder = remote_launch.launch(cfg, sv, script, item["xp"], item.get("config", ""), item.get("image", ""))
-            upd = {"status": "started" if res["ok"] else "failed", "output": remote_launch.output_of(res)[-4000:],
-                   "action": res["id"], "folder": folder}
+            text = remote_launch.output_of(res)
+            upd = {"status": "started" if res["ok"] else "failed", "output": text[-4000:],
+                   "action": res["id"], "folder": folder, "container": next(iter(CONTAINER.findall(text)), None)}
             if res["ok"]:
                 marks.record_launch(cfg, {"xp": item["xp"], "blocks": item.get("blocks") or {}}, sv["name"], folder)
         except Exception as err:  # pylint: disable=broad-except
