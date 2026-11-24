@@ -779,6 +779,18 @@ def api_jobs_past_log():
     return jsonify(text=jobs.past_log(core.load(), str(body.get("server") or ""), str(body.get("name") or "")))
 
 
+@app.post("/api/jobs/requeue")
+def api_jobs_requeue():
+    """Queue a past job again, as it was launched: body {server (none: this machine), name (its kept output)}."""
+    body = request.get_json(force=True)
+    xpqueue.start_thread()
+    try:
+        item, how = jobs.requeue(core.load(), str(body.get("server") or ""), str(body.get("name") or ""))
+    except (ValueError, OSError, subprocess.TimeoutExpired) as err:
+        return jsonify(error=str(err)), 400
+    return jsonify(item={k: v for k, v in item.items() if k != "script"}, how=how)
+
+
 @app.post("/api/jobs/vars")
 def api_jobs_vars():
     """The variables of a running job as its task has them now (loop values included): body {server, id}."""

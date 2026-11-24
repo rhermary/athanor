@@ -19,6 +19,7 @@ import actions
 import core
 import remote
 import remote_launch
+import xpqueue
 
 OWN_PREFIX = "launcher-"                         # the launcher's own containers: not jobs
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")      # terminal codes: colours, cursor moves
@@ -342,6 +343,64 @@ def _forget_missing(server, present):
         if place - present:
             all_hidden[server] = place & present
             _save_hidden(all_hidden)
+
+
+def _xp_named(cfg, xp_slug):
+    """The XP whose name gives this slug in a log name (core.slug), else the slug itself."""
+    return next((x["name"] for x in cfg["xps"] if core.slug(x["name"]) == xp_slug), xp_slug)
+
+
+def _local_script(cfg, xp, stamp):
+    """The script written here (Launch, or the queue) just before the job of a log stamped `stamp` started: the newest
+    one of the XP's folder written at most LAUNCH_GAP_S before it. (path, text) or None."""
+    folder = core.project_root(cfg) / core.xp_dir(cfg, xp)
+    try:
+        t = datetime.strptime(stamp, "%Y%m%d_%H%M%S").timestamp()
+    except ValueError:
+        return None
+    best = None
+    for f in folder.glob("*.sh") if folder.is_dir() else []:
+        m = re.match(r"^(\d{8}_\d{6})(?:_queue(?:_\d+)?)?\.sh$", f.name)    # written for this machine (no server)
+        if not m:
+            continue
+        ts = datetime.strptime(m.group(1), "%Y%m%d_%H%M%S").timestamp()
+        if 0 <= t - ts <= LAUNCH_GAP_S and (best is None or ts > best[0]):
+            best = (ts, f)
+    return (best[1], best[1].read_text()) if best else None
+
+
+LAUNCH_GAP_S = 300                               # a job starts at most that long after its script was written
+
+
+def requeue(cfg, server, name):
+    """Queue again the job of the kept output `name` (Past Jobs of `server`, none: this machine), as it was launched:
+    the queue item that started it (remembered since the queue keeps them), else its launch script (on a server: the
+    launch folder whose output names its container; here: the script written just before it started), with as many
+    GPUs as it had. Returns (item, how it was found)."""
+    m = LOG_RE.match(name or "")
+    if not m:
+        raise ValueError(f"not a job log: '{name}'")
+    stamp, xp_slug, cid = m.groups()
+    xp = _xp_named(cfg, xp_slug)
+    hist = xpqueue.history(cid)
+    if hist:
+        return xpqueue.requeue(hist, f"from {name}"), "the queue item that started it"
+    sv = _target(cfg, server)
+    if sv:
+        launches = core.server_paths(sv)["launches"]
+        cmd = (f"f=$(grep -l {shlex.quote(cid)} {shlex.quote(launches)}/*/output.log 2>/dev/null | head -n 1); "
+               '[ -n "$f" ] && { echo "@@D $(dirname "$f")"; cat "$(dirname "$f")/run.sh"; }; exit 0')
+        r = subprocess.run(remote.ssh_argv(sv, cmd), capture_output=True, text=True, timeout=40, check=False)
+        head, _, script = r.stdout.partition("\n")
+        if not head.startswith("@@D ") or not script.strip():
+            raise ValueError(f"no launch folder in {launches} on {sv['name']} names container {cid}: its script is not known")
+        fields = xpqueue.item_from_script(cfg, xp, script, sv["name"])
+        return xpqueue.requeue(fields, f"from {name}"), f"its launch on {sv['name']} ({head[4:]})"
+    found = _local_script(cfg, xp, stamp)
+    if not found:
+        raise ValueError(f"no script of {xp} written here just before {stamp}: its script is not known")
+    fields = xpqueue.item_from_script(cfg, xp, found[1], None)
+    return xpqueue.requeue(fields, f"from {name}"), f"the script {found[0].name}"
 
 
 def past_log(cfg, server, name, lines=400):

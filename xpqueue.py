@@ -168,6 +168,69 @@ def _running(server):
     return ids
 
 
+HISTORY = ".queue-history.json"                  # container (12) -> the queue item that started it: for Requeue
+HISTORY_KEEP = 2000
+RUNTIME = ("id", "status", "devices", "gpus", "path", "started", "started_at", "output", "returncode", "action",
+           "folder", "container", "created")
+
+
+def _remember(item):
+    """Keep what a started item was (its frozen script and choices), by its container, so that Jobs can queue it
+    again."""
+    cid = (item.get("container") or "")[:12]
+    if not cid:
+        return
+    path = core.state_path(HISTORY)
+    try:
+        hist = json.loads(path.read_text())
+    except (OSError, ValueError):
+        hist = {}
+    hist[cid] = {**{k: v for k, v in item.items() if k not in RUNTIME}, "started": item.get("started")}
+    hist = dict(list(hist.items())[-HISTORY_KEEP:])
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(hist))
+    os.replace(tmp, path)
+
+
+def history(cid):
+    """The queue item that started container `cid` (12 characters), or None."""
+    try:
+        return json.loads(core.state_path(HISTORY).read_text()).get(cid[:12])
+    except (OSError, ValueError):
+        return None
+
+
+def requeue(fields, note=""):
+    """Queue again what `fields` describe (a remembered item, or one made from a launch script): a new waiting item at
+    the end of the queue. Returns it."""
+    item = {**{k: v for k, v in fields.items() if k not in RUNTIME}, "id": uuid.uuid4().hex[:10], "status": "waiting",
+            "created": datetime.now().isoformat(timespec="seconds"), "requeued": note or True}
+    item.pop("started", None)
+    if TOKEN not in item.get("script", "") and item.get("mode") != "none":
+        raise ValueError("its script has no devices to set: it cannot be queued again")
+    with _LOCK:
+        data = _load()
+        data["items"].append(item)
+        _save(data)
+    _WAKE.set()
+    return item
+
+
+def item_from_script(cfg, xp, script, server=None):
+    """Fields of a queue item made from a launch script (one written by Launch, or by the queue before it remembered
+    its items): its devices value turned back into a choice (as many GPUs as it had, any free ones)."""
+    prefix = re.escape(cfg["project"]["env_prefix"])
+    m = re.search(rf'(-e\s+"?)({prefix}\w*DEVICES)=([^"\s]*)', script)
+    if not m:
+        raise ValueError("no devices variable found in its script: it cannot be queued again")
+    value = m.group(3)
+    _, n = parse_devices(value)
+    script = script[:m.start(3)] + TOKEN + script[m.end(3):]
+    return {"xp": xp, "options": [], "loop": None, "devices_var": m.group(2), "mode": "auto", "count": n,
+            "fixed": None, "queued_value": value, "script": script, "manual": False, "min_free_mib": None,
+            "server": server, "config": "", "image": "", "blocks": {}}
+
+
 def _job_runs(it, local):
     """Whether the job of a started item still runs: its container (from the launch output) is running. Unknown
     (no container id, the machine not reachable): for RESERVE_S after the start."""
@@ -315,6 +378,7 @@ def _launch(cfg, item, gpu_list):
         return
     item.update(status="started" if proc.returncode == 0 else "failed", returncode=proc.returncode, output=out[-4000:],
                 container=next(iter(CONTAINER.findall(out)), None))
+    _remember(item)
     if proc.returncode == 0:
         marks.record_launch(cfg, {"xp": item["xp"], "blocks": item.get("blocks") or {}}, None, item.get("path", ""))
 
@@ -341,6 +405,7 @@ def _launch_remote(cfg, item, gpu_list):
             for it in data["items"]:
                 if it["id"] == item["id"]:
                     it.update(upd)
+                    _remember(it)
             _save(data)
         _ACTIVE.discard(item["id"])
     threading.Thread(target=run, daemon=True, name=f"queue-{sv['name']}").start()

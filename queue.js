@@ -191,7 +191,7 @@
             it.manual ? 'Let the queue start it in its turn, when its GPUs are free' : 'Keep it in the queue but start it only by hand') : '',
           it.status === 'failed' ? btn('Retry', 'retry', 'Put it back in the queue') : '',
           it.status !== 'starting' ? btn('Remove', 'remove', '', 'tiny danger') : '')),
-      h('div', { class: 'q-meta hint' }, `Queued ${it.created.replace('T', ' ')}`, it.started ? ` · started ${it.started.replace('T', ' ')}` : '',
+      h('div', { class: 'q-meta hint' }, `Queued ${it.created.replace('T', ' ')}`, it.requeued ? ` (requeued${typeof it.requeued === 'string' ? ` ${it.requeued}` : ''})` : '', it.started ? ` · started ${it.started.replace('T', ' ')}` : '',
         it.path ? ' · ' : '', it.path ? h('code', {}, it.path) : '', it.folder ? ` · on ${it.server}: ` : '', it.folder ? h('code', {}, it.folder) : ''),
       it.output ? h('details', { class: 'q-out' }, h('summary', {}, it.status === 'failed' ? 'Output (failed)' : 'Output of the launch'), h('pre', {}, it.output)) : '');
   }
