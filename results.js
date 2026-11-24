@@ -718,7 +718,10 @@
   }
   async function toggleMark(vals, on) {
     try { await api('/api/report/mark', { sel: selq(), cell: vals, on }); } catch (e) { status(e.message, true); return; }
-    load(false);
+    // only the marks changed: re-read them (not the runs) and repaint, the tables keep their scroll
+    const gen = loadGen, data = R.data;
+    try { const m = await api('/api/report/marks', { sel: selq() }); if (gen === loadGen && R.data === data) { data.marks = m; paint(); } }
+    catch (e) { load(false); }
   }
   const markText = (ms) => ms.map((m) => (m.kind === 'manual' ? `Marked by hand${m.when ? `, ${m.when}` : ''}`
     : m.kind === 'queued' ? `Queued for ${m.server} (${m.where})${m.when ? `, ${m.when}` : ''}`
@@ -1188,7 +1191,23 @@
         R.view === 'plot' ? previewPlotPane() : previewTable());
       body = h('div', { class: 'rs-two' }, left, scriptPane(R.view));
     }
+    const scrolls = keepScroll(box);
     box.replaceChildren(head, selectionStrip(), controls(), readmeBox(), note, body);
+    scrolls();
+  }
+
+  /* the scroll of the scrollable parts of the Results (the tables of each panel, ...), put back after a repaint: by
+     their order among the elements of the same class */
+  function keepScroll(box) {
+    const kept = [...box.querySelectorAll('.rs-scroll, .rs-side, .rs-runs-view, .rs-figs')]
+      .filter((el) => el.scrollLeft || el.scrollTop)
+      .map((el) => ({ cls: el.className, i: [...box.getElementsByClassName(el.classList[0])].indexOf(el), x: el.scrollLeft, y: el.scrollTop }));
+    return () => {
+      for (const k of kept) {
+        const el = box.getElementsByClassName(k.cls.split(' ')[0])[k.i];
+        if (el && el.className === k.cls) { el.scrollLeft = k.x; el.scrollTop = k.y; }
+      }
+    };
   }
 
   let loadGen = 0;                                // a newer load (or another database) drops the older answer
