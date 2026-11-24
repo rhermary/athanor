@@ -106,27 +106,6 @@
     return out;
   }
 
-  function gpuPicker(it, sel) {
-    if (it.mode === 'none') return h('span', { class: 'hint' }, 'No devices variable');
-    const list = gpusOf(it.server);
-    if (!list) {
-      const input = h('input', { type: 'text', class: 'mono q-devin', value: chosen[it.id] ? `[${chosen[it.id].join(', ')}]` : it.queued_value || '',
-        'aria-label': `${it.devices_var} for ${it.xp}`, placeholder: '[0]' });
-      input.addEventListener('input', () => { const m = input.value.match(/\d+/g); chosen[it.id] = m ? m.map(Number) : []; });
-      return h('span', { class: 'q-gpus' }, h('span', { class: 'hint' }, 'GPUs:'), input);
-    }
-    return h('span', { class: 'q-gpus', role: 'group', 'aria-label': `GPUs to start ${it.xp} on` },
-      ...list.map((g) => h('button', { type: 'button', class: 'q-gpu ' + (usable(g, it) ? 'free' : 'busy'), 'aria-pressed': String(sel.includes(g.index)),
-        title: `GPU ${g.index} (${g.name}): ${g.free ? 'free' : g.why}; ${Math.round(g.mem_used)} / ${Math.round(g.mem_total)} MiB used; ${gib(g.avail_mib)} GiB available`
-          + `${it.min_free_mib ? ` (this item asks for ${gib(it.min_free_mib)} GiB)` : ''}. Click to choose it for this item`,
-        onclick: () => {
-          const now = new Set(sel);
-          if (now.has(g.index)) now.delete(g.index); else now.add(g.index);
-          chosen[it.id] = [...now].sort((a, b) => a - b);
-          paint();
-        } }, String(g.index))));
-  }
-
   async function startOn(it, devices) {
     try { last = await api('/api/queue/act', { action: 'start', id: it.id, devices }); } catch (e) { status(e.message, true); return; }
     delete chosen[it.id];
@@ -139,81 +118,136 @@
     paint();
   }
 
-  /* the minimum free memory of a waiting item, changed in place (Enter or leaving the field saves it) */
-  function memInput(it) {
-    const now = it.min_free_mib ? gib(it.min_free_mib) : '';
-    const input = h('input', { type: 'text', inputmode: 'decimal', class: 'mono q-memin', value: now, placeholder: 'whole GPU',
-      'aria-label': `Minimum free memory per GPU (GiB) for ${it.xp}`,
-      title: 'Minimum free memory per GPU, in GiB: it starts on GPUs with that much free, next to what runs there. Empty: GPUs nothing runs on' });
-    let sent = false;
-    const save = async () => {
-      const v = input.value.trim();
-      if (v === now || sent) return;
-      sent = true;
-      try { last = await api('/api/queue/act', { action: 'min_free', id: it.id, value: v }); status(v ? `${it.xp}: waits for ${v} GiB free per GPU` : `${it.xp}: waits for free GPUs`); }
-      catch (e) { status(e.message, true); input.value = now; sent = false; return; }
-      input.blur(); badge(); paint();
-    };
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); input.value = now; input.blur(); } });
-    input.addEventListener('change', save);
-    return h('label', { class: 'q-mem hint' }, 'Min free ', input, ' GiB');
+  /* ---------- an item: what it is, then (waiting) its settings, each with an explicit mode, and Start now ---------- */
+
+  async function setting(it, action, value, done) {
+    try { last = await api('/api/queue/act', { action, id: it.id, value }); if (done) status(done); }
+    catch (e) { status(e.message, true); }
+    badge(); paint();
   }
 
-  /* the GPUs a waiting item waits for, changed in place: a number (any that many free ones) or a list (exactly those) */
-  function gpusInput(it) {
-    const now = it.mode === 'fixed' ? `[${(it.fixed || []).join(', ')}]` : String(it.count);
-    const input = h('input', { type: 'text', class: 'mono q-memin', value: now, placeholder: '1 or [0, 2]',
-      'aria-label': `GPUs ${it.xp} waits for`,
-      title: 'The GPUs it waits for: a number = any that many free GPUs (e.g. 2); a list = exactly those GPUs, when they are free (e.g. [0, 2])' });
+  // a segmented choice: the current one pressed; picking another runs its function
+  function seg(label, choices, current) {
+    return h('span', { class: 'q-seg', role: 'group', 'aria-label': label },
+      ...choices.map(([key, text, fn, title]) => h('button', { type: 'button', 'aria-pressed': String(key === current), title: title || '',
+        onclick: () => { if (key !== current) fn(); } }, text)));
+  }
+
+  // a number saved on Enter or when leaving it; Escape puts the saved value back
+  function numField(value, label, unit, save, opts = {}) {
+    const input = h('input', { type: 'text', inputmode: 'decimal', class: 'mono q-num', value: value ?? '', 'aria-label': label });
     let sent = false;
-    const save = async () => {
+    const go = () => {
       const v = input.value.trim();
-      if (v === now || sent) return;
-      sent = true;
-      try {
-        last = await api('/api/queue/act', { action: 'gpus', id: it.id, value: v });
-        status(v.startsWith('[') ? `${it.xp}: waits for GPUs ${v}` : `${it.xp}: waits for any ${v} free GPU(s)`);
-      } catch (e) { status(e.message, true); input.value = now; sent = false; return; }
-      delete chosen[it.id];
-      input.blur(); badge(); paint();
+      if (sent || v === String(value ?? '')) return;
+      if (!v && opts.emptyReverts) { input.value = value ?? ''; if (opts.onEmpty) opts.onEmpty(); return; }
+      sent = true; input.blur(); save(v);                  // blurred: the list can be drawn again
     };
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); input.value = now; input.blur(); } });
-    input.addEventListener('change', save);
-    return h('label', { class: 'q-mem hint' }, 'Waits for ', input);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); go(); }
+      if (e.key === 'Escape') { e.preventDefault(); input.value = value ?? ''; input.blur(); if (opts.onEmpty && !value) opts.onEmpty(); }
+    });
+    input.addEventListener('change', go);
+    if (opts.focus) setTimeout(() => input.focus(), 0);
+    return h('span', { class: 'q-numwrap' }, input, unit ? h('span', { class: 'hint' }, unit) : '');
+  }
+
+  const memOpen = {};                               // item id -> "At least" picked, no amount saved yet
+
+  function gpusRow(it) {
+    const list = gpusOf(it.server);
+    const fixed = it.mode === 'fixed';
+    const toFixed = () => setting(it, 'gpus', `[${(list ? list.filter((g) => usable(g, it)).map((g) => g.index) : []).slice(0, it.count).join(', ') || '0'}]`);
+    const control = fixed
+      ? (list
+        ? h('span', { class: 'q-gpus', role: 'group', 'aria-label': `GPUs ${it.xp} waits for` }, ...list.map((g) => {
+          const on = (it.fixed || []).includes(g.index);
+          return h('button', { type: 'button', class: 'q-gpu ' + (usable(g, it) ? 'free' : 'busy'), 'aria-pressed': String(on),
+            title: `GPU ${g.index}: ${g.free ? 'free' : g.why}; ${gib(g.avail_mib)} GiB available. Click to ${on ? 'stop waiting for' : 'wait for'} it`,
+            onclick: () => {
+              const next = new Set(it.fixed || []);
+              if (on) next.delete(g.index); else next.add(g.index);
+              if (!next.size) { status('Keep at least one GPU (or choose "Any free")', true); return; }
+              setting(it, 'gpus', `[${[...next].sort((a, b) => a - b).join(', ')}]`);
+            } }, String(g.index));
+        }))
+        : numField(`[${(it.fixed || []).join(', ')}]`, `GPUs ${it.xp} waits for`, 'e.g. [0, 2]', (v) => setting(it, 'gpus', v)))
+      : numField(String(it.count), `How many free GPUs ${it.xp} waits for`, it.count > 1 ? 'GPUs' : 'GPU', (v) => setting(it, 'gpus', v));
+    return [h('span', { class: 'q-lbl' }, 'GPUs'), h('div', { class: 'q-ctl' },
+      seg('Which GPUs', [['auto', 'Any free', () => setting(it, 'gpus', String((it.fixed || []).length || it.count)), 'Any GPUs that are free, as many as given'],
+        ['fixed', 'Exactly', toFixed, 'Exactly the GPUs chosen, when they are free']], fixed ? 'fixed' : 'auto'), control)];
+  }
+
+  function memRow(it) {
+    const atLeast = !!it.min_free_mib || memOpen[it.id];
+    const control = atLeast
+      ? numField(it.min_free_mib ? gib(it.min_free_mib) : '', `Minimum free memory per GPU for ${it.xp}`, 'GiB free on each GPU',
+        (v) => { delete memOpen[it.id]; setting(it, 'min_free', v); },
+        { focus: !it.min_free_mib, emptyReverts: !it.min_free_mib, onEmpty: () => { delete memOpen[it.id]; paint(); } })
+      : h('span', { class: 'hint' }, 'nothing else may run on its GPUs (under 512 MiB used)');
+    return [h('span', { class: 'q-lbl' }, 'Memory'), h('div', { class: 'q-ctl' },
+      seg('Memory it needs', [['whole', 'Whole GPU', () => { delete memOpen[it.id]; if (it.min_free_mib) setting(it, 'min_free', ''); else paint(); }, 'Wait for GPUs nothing runs on'],
+        ['atleast', 'At least…', () => { memOpen[it.id] = true; paint(); }, 'Start next to what runs there, when enough memory is free']], atLeast ? 'atleast' : 'whole'), control)];
+  }
+
+  function startsRow(it) {
+    return [h('span', { class: 'q-lbl' }, 'Starts'), h('div', { class: 'q-ctl' },
+      seg('How it starts', [['auto', 'In its turn', () => act('auto', it.id), 'The queue starts it in its turn, when its GPUs are free'],
+        ['manual', 'By hand only', () => act('manual', it.id), 'It waits until you start it (Start now): it does not hold up the others']], it.manual ? 'manual' : 'auto'))];
+  }
+
+  function startNow(it, sel) {
+    if (it.mode === 'none') {
+      return h('div', { class: 'q-now' }, h('span', { class: 'q-lbl' }, 'Start now'),
+        h('button', { type: 'button', class: 'tiny' + (it.manual ? ' primary' : ''), onclick: () => startOn(it, undefined) }, 'Start Now'));
+    }
+    const list = gpusOf(it.server);
+    const pick = list
+      ? h('span', { class: 'q-gpus', role: 'group', 'aria-label': `GPUs to start ${it.xp} on now` }, ...list.map((g) => h('button', {
+        type: 'button', class: 'q-gpu ' + (usable(g, it) ? 'free' : 'busy'), 'aria-pressed': String(sel.includes(g.index)),
+        title: `GPU ${g.index} (${g.name}): ${g.free ? 'free' : g.why}; ${gib(g.avail_mib)} GiB available. Click to choose it`,
+        onclick: () => {
+          const now = new Set(sel);
+          if (now.has(g.index)) now.delete(g.index); else now.add(g.index);
+          chosen[it.id] = [...now].sort((a, b) => a - b);
+          paint();
+        } }, String(g.index))))
+      : (() => {
+        const input = h('input', { type: 'text', class: 'mono q-num', value: chosen[it.id] ? `[${chosen[it.id].join(', ')}]` : it.queued_value || '',
+          'aria-label': `${it.devices_var} for ${it.xp}`, placeholder: '[0]' });
+        input.addEventListener('input', () => { const m = input.value.match(/\d+/g); chosen[it.id] = m ? m.map(Number) : []; });
+        return input;
+      })();
+    return h('div', { class: 'q-now' }, h('span', { class: 'q-lbl' }, 'Start now'), pick,
+      h('button', { type: 'button', class: 'tiny' + (it.manual ? ' primary' : ''), disabled: sel.length ? null : '',
+        title: sel.length ? 'Start it now on these GPUs, whatever the queue' : 'Choose GPUs first', onclick: () => startOn(it, `[${sel.join(', ')}]`) },
+      sel.length ? `Start on GPU${sel.length > 1 ? 's' : ''} ${sel.join(', ')}` : 'Start on…'),
+      h('span', { class: 'hint' }, list ? 'green: usable for it now' : ''));
   }
 
   function itemRow(it, i, items, sugg) {
     const waiting = it.status === 'waiting';
-    const mem = it.min_free_mib ? ` with ${gib(it.min_free_mib)} GiB free` : '';
-    const want = it.mode === 'fixed' ? `GPUs [${(it.fixed || []).join(', ')}]${mem}` : it.mode === 'none' ? 'No devices variable'
-      : `${it.count} ${mem ? `GPU${it.count > 1 ? 's' : ''}${mem}` : `free GPU${it.count > 1 ? 's' : ''}`}`;
-    const given = it.devices != null && it.status !== 'waiting' ? ` → ${it.devices_var}=${it.devices}` : '';
-    const btn = (label, action, title, cls = 'tiny') => h('button', { type: 'button', class: cls, title, onclick: () => act(action, it.id) }, label);
+    const btn = (label, action, title, cls = 'tiny ghost') => h('button', { type: 'button', class: cls, title, onclick: () => act(action, it.id) }, label);
+    const pos = waiting && !it.manual ? items.filter((x, k) => k <= i && x.status === 'waiting' && !x.manual && (x.server || '') === (it.server || '')).length : null;
+    const given = it.devices != null && !waiting ? `${it.devices_var}=${it.devices}` : '';
     return h('li', { class: 'q-item ' + it.status },
-      h('div', { class: 'q-main' },
-        h('span', { class: 'q-pos', title: it.manual ? 'Started by hand only' : 'Its turn in the queue' },
-          waiting ? (it.manual ? '✋' : String(items.filter((x, k) => k <= i && x.status === 'waiting' && !x.manual && (x.server || '') === (it.server || '')).length)) : ''),
-        h('div', { class: 'q-what' },
-          h('b', {}, it.xp), ' ', h('span', { class: 'q-opt', title: 'Where it runs (Run on, when it was queued)' }, it.server ? `On ${it.server}` : 'This machine'),
-          h('div', { class: 'q-opts' }, ...(it.options || []).map((o) => h('span', { class: 'q-opt' }, h('small', {}, o.block), ' ', o.option)),
-            it.loop ? h('span', { class: 'q-opt loop', title: 'Command loop' }, it.loop) : '')),
-        h('div', { class: 'q-dev' }, h('span', {}, want), h('span', { class: 'hint' }, given), waiting ? gpuPicker(it, sugg[it.id] || []) : '',
-          waiting && it.mode !== 'none' ? gpusInput(it) : '', waiting && it.mode !== 'none' ? memInput(it) : ''),
+      h('div', { class: 'q-head' },
+        h('span', { class: 'q-pos', title: it.manual ? 'Started by hand only' : 'Its turn in its line' }, waiting ? (it.manual ? '✋' : `#${pos}`) : ''),
+        h('b', { class: 'q-xp' }, it.xp),
+        h('span', { class: 'q-opt', title: 'Where it runs' }, it.server ? `On ${it.server}` : 'This machine'),
         h('span', { class: 'q-status ' + it.status + (waiting && it.manual ? ' manual' : '') }, waiting && it.manual ? 'Manual' : STATUS[it.status] || it.status),
+        given ? h('span', { class: 'hint mono' }, given) : '',
+        h('span', { class: 'sp' }),
         h('div', { class: 'q-acts' },
-          waiting && items.slice(0, i).some((x) => x.status === 'waiting') ? btn('↑', 'up', 'Earlier in the queue') : '',
-          waiting && items.slice(i + 1).some((x) => x.status === 'waiting') ? btn('↓', 'down', 'Later in the queue') : '',
-          waiting ? (() => {
-            const sel = sugg[it.id] || [];
-            const ok = it.mode === 'none' || sel.length;
-            return h('button', { type: 'button', class: 'tiny q-start' + (it.manual ? ' primary' : ''), disabled: ok ? null : '',
-              title: ok ? 'Start it now on the GPUs selected on the left' : 'Select GPUs first',
-              onclick: () => startOn(it, it.mode === 'none' ? undefined : `[${sel.join(', ')}]`) }, it.mode === 'none' ? 'Start' : `Start on ${sel.join(', ') || '…'}`);
-          })() : '',
-          waiting ? btn(it.manual ? 'Make automatic' : 'Make manual', it.manual ? 'auto' : 'manual',
-            it.manual ? 'Let the queue start it in its turn, when its GPUs are free' : 'Keep it in the queue but start it only by hand') : '',
-          it.status === 'failed' ? btn('Retry', 'retry', 'Put it back in the queue') : '',
-          it.status !== 'starting' ? btn('Remove', 'remove', '', 'tiny danger') : '')),
+          waiting && items.slice(0, i).some((x) => x.status === 'waiting') ? btn('Up', 'up', 'Earlier in the queue') : '',
+          waiting && items.slice(i + 1).some((x) => x.status === 'waiting') ? btn('Down', 'down', 'Later in the queue') : '',
+          it.status === 'failed' ? btn('Retry', 'retry', 'Put it back in the queue', 'tiny') : '',
+          it.status !== 'starting' ? btn('Remove', 'remove', 'Remove it from the queue', 'tiny danger') : '')),
+      (it.options || []).length || it.loop ? h('div', { class: 'q-opts' }, ...(it.options || []).map((o) => h('span', { class: 'q-opt' }, h('small', {}, o.block), ' ', o.option)),
+        it.loop ? h('span', { class: 'q-opt loop', title: 'Command loop' }, it.loop) : '') : '',
+      waiting && it.mode !== 'none' ? h('div', { class: 'q-settings' }, ...startsRow(it), ...gpusRow(it), ...memRow(it)) : '',
+      waiting && it.mode === 'none' ? h('div', { class: 'q-settings' }, ...startsRow(it), h('span', { class: 'q-lbl' }, 'GPUs'), h('span', { class: 'hint' }, 'no devices variable: it starts when it is first')) : '',
+      waiting ? startNow(it, sugg[it.id] || []) : '',
       h('div', { class: 'q-meta hint' }, `Queued ${it.created.replace('T', ' ')}`, it.requeued ? ` (requeued${typeof it.requeued === 'string' ? ` ${it.requeued}` : ''})` : '', it.started ? ` · started ${it.started.replace('T', ' ')}` : '',
         it.path ? ' · ' : '', it.path ? h('code', {}, it.path) : '', it.folder ? ` · on ${it.server}: ` : '', it.folder ? h('code', {}, it.folder) : ''),
       it.output ? h('details', { class: 'q-out' }, h('summary', {}, it.status === 'failed' ? 'Output (failed)' : 'Output of the launch'), h('pre', {}, it.output)) : '');
@@ -234,9 +268,9 @@
         h('button', { type: 'button', class: 'ghost', onclick: () => act(last.paused ? 'resume' : 'pause') }, last.paused ? 'Resume' : 'Pause'),
         done ? h('button', { type: 'button', class: 'ghost', title: 'Remove the started and failed items', onclick: () => act('clear') }, `Clear ${done} Done`) : '',
         h('button', { type: 'button', class: 'ghost', onclick: () => dlg.close() }, 'Close')),
-      h('p', { class: 'dlg-note' }, 'Items start one after the other, each when enough GPUs are free (no process, under 512 MiB used; or, for an item that asks for it, with enough memory free: what your running jobs asked for counts as used until they finish), on this machine or on the server they were queued for '
-        + '(each server has its own line; its GPUs are read over ssh); only the devices variable is set then. A GPU just given to an item counts as taken for 5 minutes. Manual items (✋) wait until you start them, '
-        + 'and do not hold up the others. Start launches an item now on the GPUs selected next to it (a suggestion: click a GPU to change it). Add the current selection with "Add to queue" next to Launch.'),
+      h('p', { class: 'dlg-note' }, 'Each machine has its own line: its items start one after the other, when the GPUs they wait for are free '
+        + '(whole GPUs: nothing runs there; or at least the memory asked, counting what your running jobs asked for). A GPU just given counts as taken for 5 minutes. '
+        + 'Change an item\'s settings in place; Start now starts it at once on the GPUs you pick. Add items with "Add to Queue" next to Launch.'),
       last.note ? h('p', { class: 'q-note' + (last.paused ? ' paused' : '') }, last.paused ? 'Paused: nothing starts until you resume.' + (last.note !== 'paused' ? ` ${last.note}` : '') : last.note) : '',
       h('p', { class: 'q-gpuline hint' }, ...(last.gpus ? ['GPUs of this machine:', ...last.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: memTitle(g) }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available${g.asked_mib ? ` (${gib(g.asked_mib)} GiB held by your jobs)` : ''}`))]
         : [last.gpus_note || ''])),
