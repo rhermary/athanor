@@ -86,6 +86,45 @@ def _summary(cfg, sel):
     return [{"block": b["label"], "option": shown(sel.get("blocks", {}).get(b["id"]), b)} for b in xp["blocks"] if len(b["rows"]) > 1]
 
 
+def _var_in(script, name, value):
+    """Whether the script sets variable `name` to `value`, written as core.render writes it: a shell variable, a -e of
+    the container, or a variable of the loop."""
+    v = core.dq(str(value))
+    return any(form in script for form in (f'{name}="{v}"', f'-e "{name}={v}"', core.outer_escape(f'{name}="{v}"')))
+
+
+def blocks_from_script(cfg, xp_name, script):
+    """The option of each block (of several options) that a launch script was written with, found back from the
+    values of its variables: the option all of whose variables the script sets (the one setting most of them when
+    several do; an option without variables when no other one matches). A list block, or one no option matches, is
+    left out. {block id: option name}."""
+    try:
+        xp = core.xp_of(cfg, xp_name)
+    except (ValueError, KeyError):
+        return {}
+    out = {}
+    for b in xp["blocks"]:
+        if len(b["rows"]) < 2 or b.get("kind") == "list":
+            continue
+        full = [r for r in b["rows"] if (r.get("vars") or {}) and all(_var_in(script, k, v) for k, v in r["vars"].items())]
+        full.sort(key=lambda r: len(r["vars"]), reverse=True)
+        bare = [r for r in b["rows"] if not r.get("vars")]
+        if full and (len(full) == 1 or len(full[0]["vars"]) > len(full[1]["vars"])):
+            out[b["id"]] = full[0]["name"]
+        elif not full and len(bare) == 1:
+            out[b["id"]] = bare[0]["name"]
+    return out
+
+
+def _fill_options(cfg, item):
+    """A requeued item made from a script: its options found back (blocks_from_script), for the queue and the marks."""
+    blocks = blocks_from_script(cfg, item["xp"], item.get("script", ""))
+    xp = core.xp_of(cfg, item["xp"])
+    item["blocks"] = blocks
+    item["options"] = [{"block": b["label"], "option": blocks.get(b["id"], "?")} for b in xp["blocks"]
+                       if len(b["rows"]) > 1]
+
+
 def add(cfg, sel, mode="auto", count=None, manual=False, server=None, min_free_gib=None):
     """Queue the selection: render its script now (the devices left open), for this machine or for `server` (its
     name). min_free_gib: start on GPUs with that much memory free (shared with what runs there); None: on free GPUs
@@ -226,9 +265,14 @@ def item_from_script(cfg, xp, script, server=None):
     value = m.group(3)
     _, n = parse_devices(value)
     script = script[:m.start(3)] + TOKEN + script[m.end(3):]
-    return {"xp": xp, "options": [], "loop": None, "devices_var": m.group(2), "mode": "auto", "count": n,
-            "fixed": None, "queued_value": value, "script": script, "manual": False, "min_free_mib": None,
-            "server": server, "config": "", "image": "", "blocks": {}}
+    out = {"xp": xp, "options": [], "loop": None, "devices_var": m.group(2), "mode": "auto", "count": n,
+           "fixed": None, "queued_value": value, "script": script, "manual": False, "min_free_mib": None,
+           "server": server, "config": "", "image": "", "blocks": {}}
+    try:
+        _fill_options(cfg, out)
+    except (ValueError, KeyError):                     # an XP no longer in the settings: no options shown
+        pass
+    return out
 
 
 def _job_runs(it, local):
@@ -565,9 +609,26 @@ def act(action, item_id=None, devices=None, value=None):
     return _load()
 
 
+def _backfill(data):
+    """Requeued items made before their options were found back: found now (once)."""
+    cfg = core.load()
+    with _LOCK:
+        fresh = _load()
+        for it in fresh["items"]:
+            if it.get("requeued") and not it.get("options"):
+                try:
+                    _fill_options(cfg, it)
+                except (ValueError, KeyError):
+                    it["options"] = [{"block": "XP", "option": "not in the settings"}]
+        _save(fresh)
+    data["items"] = fresh["items"]
+
+
 def view(with_gpus=False):
     """The queue for the page (scripts left out), with the GPUs of this machine when asked."""
     data = _load()
+    if any(it.get("requeued") and not it.get("options") for it in data["items"]):
+        _backfill(data)
     out = {"paused": data["paused"], "note": data["note"], "poll_s": POLL_S, "reserve_s": RESERVE_S,
            "items": [{k: v for k, v in it.items() if k != "script"} for it in data["items"]]}
     if with_gpus:
