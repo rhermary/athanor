@@ -570,7 +570,7 @@ def _min_free_mib(gib):
 
 def act(action, item_id=None, devices=None, value=None):
     """remove | up | down | retry | start (now, `devices` optional) | manual | auto | min_free (`value`: GiB, empty for
-    free GPUs only) for an item; pause | resume | clear (finished items) for the queue."""
+    free GPUs only) | gpus (`value`: "2" any two free GPUs, "[0, 2]" exactly those) for an item; pause | resume | clear (finished items) for the queue."""
     with _LOCK:
         data = _load()
         items = data["items"]
@@ -598,6 +598,15 @@ def act(action, item_id=None, devices=None, value=None):
             if items[i]["status"] != "waiting" or items[i]["mode"] == "none":
                 raise ValueError("only a waiting item with a devices variable can change its memory")
             items[i]["min_free_mib"] = _min_free_mib(value)
+        elif action == "gpus":                              # value: "2" (any 2 free GPUs) or "[0, 2]" (exactly)
+            if items[i]["status"] != "waiting" or items[i]["mode"] == "none":
+                raise ValueError("only a waiting item with a devices variable can change its GPUs")
+            text = str(value or "").strip()
+            if not re.fullmatch(r"\d+|\[\s*\d+(\s*,\s*\d+)*\s*\]", text) or text in ("0",):
+                raise ValueError("GPUs: a number (any that many free GPUs, e.g. 2) or a list (exactly those, e.g. [0, 2])")
+            idx, n = parse_devices(text)
+            items[i].update(mode="fixed" if idx is not None else "auto", fixed=sorted(set(idx)) if idx else None,
+                            count=len(set(idx)) if idx else n)
         elif action == "retry":
             items[i].update(status="waiting", output="", devices=None, gpus=[], path=None)
         elif action != "start":
