@@ -304,6 +304,8 @@ def past(cfg):
     `hidden` (Hide in Past Jobs); the hidden ones do not count in the PAST_MAX listed per place."""
     now = listing(cfg)
     running = {p["server"] or "": {j["id"] for j in p["jobs"]} for p in now["places"]}
+    # this machine's jobs are listed under the server it is (listing): their outputs are kept here all the same
+    running[""] = running[""] | running.get(xpqueue.here(cfg) or "", set())
     servers = core.active_servers(cfg)
     with _HIDDEN_LOCK:
         hidden = _load_hidden()
