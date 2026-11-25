@@ -36,8 +36,14 @@
   /* the GPUs of where an item runs: this machine, or its server */
   function gpusOf(server) { return server ? last.server_gpus?.[server]?.gpus || null : last.gpus || null; }
 
+  /* the choices of the last Add to Queue, offered again the next time (this browser only) */
+  const LAST_KEY = 'athanor.queue.lastAdd';
+  function lastAdd() { try { return JSON.parse(localStorage.getItem(LAST_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function keepAdd(v) { try { localStorage.setItem(LAST_KEY, JSON.stringify(v)); } catch (e) { /* not kept: the defaults next time */ } }
+
   function addDialog() {
     if (!st.xp) { status('Create an XP first', true); return; }
+    const prev = lastAdd();
     const server = runOn();
     const dv = devicesVar();
     const value = dv ? table[dv]?.value ?? '' : '';
@@ -46,17 +52,17 @@
     openDialog({
       title: `Queue "${st.xp}"${server ? ` on ${server}` : ''}`,
       fields: [
-        { key: 'when', type: 'select', label: 'Start', value: 'auto', options: [
+        { key: 'when', type: 'select', label: 'Start', value: prev.when === 'manual' ? 'manual' : 'auto', options: [
           { value: 'auto', label: 'Automatically, in its turn, when its GPUs are free' },
           { value: 'manual', label: 'Manually: it waits in the queue until I start it (Start now)' }] },
         { type: 'note', label: `${server ? `Runs on ${server} (Run on, next to Launch), in its own line, when its GPUs are free. ` : ''}${opts || 'no option to choose'}${st.loop ? ` · loop: ${st.loop}` : ''}. The script is written now from this selection (later edits of the XP do not change it); `
           + (dv ? `only ${dv} is set when it starts.` : 'there is no devices variable (…DEVICES): it starts as soon as it is first in the queue.') },
         ...(dv ? [
-          { key: 'mode', type: 'select', label: `GPUs (${dv} is ${value || 'empty'} now)`, value: 'auto', options: [
+          { key: 'mode', type: 'select', label: `GPUs (${dv} is ${value || 'empty'} now)`, value: prev.mode === 'fixed' && p.idx ? 'fixed' : 'auto', options: [
             { value: 'auto', label: 'Any free GPUs, as many as below' },
             ...(p.idx ? [{ value: 'fixed', label: `Exactly ${value}, when they are free` }] : [])] },
-          { key: 'count', label: 'How many GPUs (any free ones)', value: String(p.n) },
-          { key: 'minfree', label: 'Minimum free memory per GPU (GiB)', value: '', placeholder: 'empty: free GPUs only',
+          { key: 'count', label: 'How many GPUs (any free ones)', value: prev.count ? String(prev.count) : String(p.n) },
+          { key: 'minfree', label: 'Minimum free memory per GPU (GiB)', value: prev.minfree || '', placeholder: 'empty: free GPUs only',
             hint: 'Empty: it waits for GPUs nothing runs on (under 512 MiB used). A number: it starts on GPUs with at least that much memory free, '
               + 'next to what already runs there (the memory asked by items started in the last 5 minutes counts as used).' },
         ] : []),
@@ -69,6 +75,7 @@
         if (minfree && !(Number(minfree) > 0)) throw new Error('Minimum free memory: a number of GiB above 0, or empty');
         const r = await api('/api/queue/add', { sel: st, mode: v.mode || 'auto', count, manual: v.when === 'manual', server,
           min_free_gib: minfree ? Number(minfree) : null });
+        keepAdd({ when: v.when, mode: v.mode, count, minfree });
         last = r.queue;
         badge();
         if (r.item.manual) { status(`Queued "${st.xp}" to start by hand: Queue > Start now`, false, { label: 'Show the queue', fn: open }); return; }
