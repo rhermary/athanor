@@ -1106,3 +1106,8 @@ dialog.sshdlg { width: min(900px, 96vw); }
 .q-seg button[aria-pressed="true"] { background: var(--sel); color: var(--accent); font-weight: 700; box-shadow: inset 0 -2px 0 var(--accent); }
 .q-gpu[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); color: var(--accent); opacity: 1; box-shadow: inset 0 0 0 1px var(--accent); }
 .q-num { background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 4px; }
+.q-line { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.q-line.paused { border-style: dashed; }
+.q-line-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.q-line-head h4 { margin: 0; font-size: 14px; }
+.q-line-head .sp { flex: 1; }

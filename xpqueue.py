@@ -51,7 +51,14 @@ def _load():
         data = json.loads(_path().read_text())
     except (OSError, ValueError):
         data = {}
-    return {"paused": bool(data.get("paused")), "items": list(data.get("items") or []), "note": data.get("note", "")}
+    return {"paused": bool(data.get("paused")), "items": list(data.get("items") or []), "note": data.get("note", ""),
+            "paused_lines": list(data.get("paused_lines") or []), "line_notes": dict(data.get("line_notes") or {})}
+
+
+def line_of(item, local):
+    """The line (machine) an item waits in: "" for this machine (also when queued for the server the launcher runs
+    on), else the server's name."""
+    return _machine(item.get("server"), local) or ""
 
 
 def _save(data):
@@ -573,18 +580,22 @@ def step(force_id=None, devices=None):
         elif data["paused"]:
             targets = []
         else:
-            seen, targets, local = set(), [], here(cfg)
+            seen, targets, local = set(data["paused_lines"]), [], here(cfg)
             for it in waiting:                               # the first of each machine's line (this one: also
-                key = _machine(it.get("server"), local) or ""   # the items queued for the server it is)
+                key = line_of(it, local)                     # the items queued for the server it is), not paused
                 if key not in seen:
                     seen.add(key)
                     targets.append(it)
+        line_notes = {}
         if not targets:
             data["note"] = "paused" if data["paused"] and waiting else ""
+            data["line_notes"] = line_notes
             _save(data)
             return data
         notes, refused = [], None
+        local = here(cfg)
         for target in targets:
+            key = line_of(target, local)
             try:
                 gone = target.get("server") and not remote.connected(remote.server(cfg, target["server"]))
             except ValueError as err:                        # a server no longer in the settings
@@ -593,11 +604,13 @@ def step(force_id=None, devices=None):
             if gone:
                 why = f"{target['server']}: not connected (Connect in Servers): its items wait"
                 notes.append(why)                            # waits: started when the connection is back
+                line_notes[key] = why
                 refused = why if force_id else refused
                 continue
             gpu_list, note = _devices_for(cfg, data["items"], target, bool(force_id), devices)
             if note:
                 notes.append(note)
+                line_notes[key] = note
             if gpu_list is WAIT:
                 continue
             try:
@@ -608,6 +621,7 @@ def step(force_id=None, devices=None):
             except Exception as err:  # pylint: disable=broad-except
                 target.update(status="failed", output=f"{type(err).__name__}: {err}")
         data["note"] = " · ".join(notes)
+        data["line_notes"] = line_notes
         _save(data)
     if refused:
         raise ValueError(refused)
@@ -629,23 +643,33 @@ def _min_free_mib(gib):
 
 def act(action, item_id=None, devices=None, value=None):
     """remove | up | down | retry | start (now, `devices` optional) | manual | auto | min_free (`value`: GiB, empty for
-    free GPUs only) | gpus (`value`: "2" any two free GPUs, "[0, 2]" exactly those) for an item; pause | resume | clear (finished items) for the queue."""
+    free GPUs only) | gpus (`value`: "2" any two free GPUs, "[0, 2]" exactly those) for an item; pause | resume (every
+    line) | pause_line | resume_line (`value`: the line, "" this machine) | clear (finished items; of the line `value`
+    when given) for the queue."""
     with _LOCK:
         data = _load()
         items = data["items"]
         i = next((k for k, it in enumerate(items) if it["id"] == item_id), None)
-        if action in ("pause", "resume"):
+        local = here(core.load())
+        if action in ("pause", "resume"):                   # every line
             data["paused"] = action == "pause"
-        elif action == "clear":
-            data["items"] = [it for it in items if it["status"] in ("waiting", "starting")]
+            if action == "resume":
+                data["paused_lines"] = []
+        elif action in ("pause_line", "resume_line"):       # value: the line ("" this machine, else a server)
+            lines = set(data["paused_lines"]) - {str(value or "")}
+            data["paused_lines"] = sorted(lines | ({str(value or "")} if action == "pause_line" else set()))
+        elif action == "clear":                             # value: a line, else every line
+            data["items"] = [it for it in items if it["status"] in ("waiting", "starting")
+                             or (value is not None and line_of(it, local) != str(value))]
         elif i is None:
             raise ValueError("no such item in the queue")
         elif action == "remove":
             if items[i]["status"] == "starting":
                 raise ValueError("this item is starting: wait a few seconds")
             items.pop(i)
-        elif action in ("up", "down"):                   # past the started items, to the next waiting one
-            order = [k for k, it in enumerate(items) if it["status"] == "waiting"]
+        elif action in ("up", "down"):                   # past the started items, to the next waiting one of its line
+            order = [k for k, it in enumerate(items) if it["status"] == "waiting"
+                     and line_of(it, local) == line_of(items[i], local)]
             if i in order:
                 p = order.index(i) + (-1 if action == "up" else 1)
                 if 0 <= p < len(order):
@@ -697,13 +721,15 @@ def view(with_gpus=False):
     data = _load()
     if any(it.get("requeued") and not it.get("options") for it in data["items"]):
         _backfill(data)
-    out = {"paused": data["paused"], "note": data["note"], "poll_s": POLL_S, "reserve_s": RESERVE_S,
-           "items": [{k: v for k, v in it.items() if k != "script"} for it in data["items"]]}
+    cfg = core.load()
+    local = here(cfg)
+    out = {"paused": data["paused"], "note": data["note"], "poll_s": POLL_S, "reserve_s": RESERVE_S, "here": local,
+           "paused_lines": data["paused_lines"], "line_notes": data["line_notes"],
+           "items": [{**{k: v for k, v in it.items() if k != "script"}, "line": line_of(it, local)} for it in data["items"]]}
     if with_gpus:
-        cfg = core.load()
-        out["gpus"], out["gpus_note"] = gpu_states(data["items"], here(cfg))
+        out["gpus"], out["gpus_note"] = gpu_states(data["items"], local)
         out["server_gpus"] = {}
-        for name in dict.fromkeys(it["server"] for it in data["items"] if it.get("server") and it["status"] == "waiting"):
+        for name in dict.fromkeys(line_of(it, local) for it in data["items"] if line_of(it, local) and it["status"] == "waiting"):
             states, note = server_gpu_states(cfg, data["items"], name)
             out["server_gpus"][name] = {"gpus": states, "note": note}
     return out

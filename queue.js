@@ -35,6 +35,9 @@
 
   /* the GPUs of where an item runs: this machine, or its server */
   function gpusOf(server) { return server ? last.server_gpus?.[server]?.gpus || null : last.gpus || null; }
+  // the line (machine) of an item: '' for this machine, also when queued for the server the launcher runs on
+  const lineOf = (it) => it.line ?? (it.server && it.server !== last?.here ? it.server : '');
+  const lineName = (key) => (key ? key : `This machine${last?.here ? ` (${last.here})` : ''}`);
 
   /* the choices of the last Add to Queue, offered again the next time (this browser only) */
   const LAST_KEY = 'athanor.queue.lastAdd';
@@ -79,7 +82,7 @@
         last = r.queue;
         badge();
         if (r.item.manual) { status(`Queued "${st.xp}" to start by hand: Queue > Start now`, false, { label: 'Show the queue', fn: open }); return; }
-        const pos = last.items.filter((x) => x.status === 'waiting' && !x.manual && (x.server || '') === server).length;
+        const pos = last.items.filter((x) => x.status === 'waiting' && !x.manual && lineOf(x) === (server && server !== last.here ? server : '')).length;
         status(`Queued "${st.xp}" (${pos === 1 ? 'first in line' : `#${pos} in line`}): it starts when ${r.item.mode === 'fixed' ? `GPUs ${r.item.devices_var ? value : ''} are` : r.item.mode === 'none' ? 'it is first' : `${r.item.count} GPU(s) are`} free${r.item.min_free_mib ? ` (${gib(r.item.min_free_mib)} GiB each)` : ''}`, false,
           { label: 'Show the queue', fn: open });
       },
@@ -103,9 +106,9 @@
   function suggestions(items) {
     const taken = {}, out = {};                              // per server: GPUs suggested to an item above
     for (const it of items.filter((x) => x.status === 'waiting')) {
-      const where = it.server || '';
+      const where = lineOf(it);
       const t = taken[where] || (taken[where] = new Set());
-      const free = (gpusOf(it.server) || []).filter((g) => usable(g, it)).map((g) => g.index);
+      const free = (gpusOf(lineOf(it)) || []).filter((g) => usable(g, it)).map((g) => g.index);
       if (chosen[it.id]) out[it.id] = chosen[it.id];
       else if (it.mode === 'fixed') out[it.id] = it.fixed || [];
       else out[it.id] = free.filter((g) => !t.has(g)).slice(0, it.count);
@@ -120,8 +123,8 @@
     badge(); paint();
   }
 
-  async function act(action, id) {
-    try { last = await api('/api/queue/act', { action, id }); } catch (e) { status(e.message, true); return; }
+  async function act(action, id, value) {
+    try { last = await api('/api/queue/act', { action, id, ...(value !== undefined ? { value } : {}) }); } catch (e) { status(e.message, true); return; }
     badge();
     paint();
   }
@@ -163,7 +166,7 @@
   const memOpen = {};                               // item id -> "At least" picked, no amount saved yet
 
   function gpusRow(it) {
-    const list = gpusOf(it.server);
+    const list = gpusOf(lineOf(it));
     const fixed = it.mode === 'fixed';
     const toFixed = () => setting(it, 'gpus', `[${(list ? list.filter((g) => usable(g, it)).map((g) => g.index) : []).slice(0, it.count).join(', ') || '0'}]`);
     const control = fixed
@@ -209,7 +212,7 @@
       return h('div', { class: 'q-now' }, h('span', { class: 'q-lbl' }, 'Start now'),
         h('button', { type: 'button', class: 'tiny' + (it.manual ? ' primary' : ''), onclick: () => startOn(it, undefined) }, 'Start Now'));
     }
-    const list = gpusOf(it.server);
+    const list = gpusOf(lineOf(it));
     const pick = list
       ? h('span', { class: 'q-gpus', role: 'group', 'aria-label': `GPUs to start ${it.xp} on now` }, ...list.map((g) => h('button', {
         type: 'button', class: 'q-gpu ' + (usable(g, it) ? 'free' : 'busy'), 'aria-pressed': String(sel.includes(g.index)),
@@ -236,19 +239,20 @@
   function itemRow(it, i, items, sugg) {
     const waiting = it.status === 'waiting';
     const btn = (label, action, title, cls = 'tiny ghost') => h('button', { type: 'button', class: cls, title, onclick: () => act(action, it.id) }, label);
-    const pos = waiting && !it.manual ? items.filter((x, k) => k <= i && x.status === 'waiting' && !x.manual && (x.server || '') === (it.server || '')).length : null;
+    const same = (x) => lineOf(x) === lineOf(it);
+    const pos = waiting && !it.manual ? items.filter((x, k) => k <= i && x.status === 'waiting' && !x.manual && same(x)).length : null;
     const given = it.devices != null && !waiting ? `${it.devices_var}=${it.devices}` : '';
     return h('li', { class: 'q-item ' + it.status },
       h('div', { class: 'q-head' },
         h('span', { class: 'q-pos', title: it.manual ? 'Started by hand only' : 'Its turn in its line' }, waiting ? (it.manual ? '✋' : `#${pos}`) : ''),
         h('b', { class: 'q-xp' }, it.xp),
-        h('span', { class: 'q-opt', title: 'Where it runs' }, it.server ? `On ${it.server}` : 'This machine'),
+        lineOf(it) !== (it.server || '') ? h('span', { class: 'q-opt', title: `Queued for ${it.server}, the machine the launcher runs on: it waits in this machine's line` }, `queued for ${it.server}`) : '',
         h('span', { class: 'q-status ' + it.status + (waiting && it.manual ? ' manual' : '') }, waiting && it.manual ? 'Manual' : STATUS[it.status] || it.status),
         given ? h('span', { class: 'hint mono' }, given) : '',
         h('span', { class: 'sp' }),
         h('div', { class: 'q-acts' },
-          waiting && items.slice(0, i).some((x) => x.status === 'waiting') ? btn('Up', 'up', 'Earlier in the queue') : '',
-          waiting && items.slice(i + 1).some((x) => x.status === 'waiting') ? btn('Down', 'down', 'Later in the queue') : '',
+          waiting && items.slice(0, i).some((x) => x.status === 'waiting' && same(x)) ? btn('Up', 'up', 'Earlier in its line') : '',
+          waiting && items.slice(i + 1).some((x) => x.status === 'waiting' && same(x)) ? btn('Down', 'down', 'Later in its line') : '',
           it.status === 'failed' ? btn('Retry', 'retry', 'Put it back in the queue', 'tiny') : '',
           it.status !== 'starting' ? btn('Remove', 'remove', 'Remove it from the queue', 'tiny danger') : '')),
       (it.options || []).length || it.loop ? h('div', { class: 'q-opts' }, ...(it.options || []).map((o) => h('span', { class: 'q-opt' }, h('small', {}, o.block), ' ', o.option)),
@@ -273,19 +277,46 @@
       h('div', { class: 'pk-head' }, h('h3', { id: 'q-title' }, 'Queue'),
         h('span', { class: 'hint' }, `${waiting} waiting · checked every ${last.poll_s} s`),
         h('span', { class: 'sp' }),
-        h('button', { type: 'button', class: 'ghost', onclick: () => act(last.paused ? 'resume' : 'pause') }, last.paused ? 'Resume' : 'Pause'),
-        done ? h('button', { type: 'button', class: 'ghost', title: 'Remove the started and failed items', onclick: () => act('clear') }, `Clear ${done} Done`) : '',
+        h('button', { type: 'button', class: 'ghost', title: last.paused ? 'Let every line start its items again' : 'Nothing starts on any machine until you resume',
+          onclick: () => act(last.paused ? 'resume' : 'pause') }, last.paused ? 'Resume All' : 'Pause All'),
+        done ? h('button', { type: 'button', class: 'ghost', title: 'Remove the started and failed items of every line', onclick: () => act('clear') }, `Clear All ${done} Done`) : '',
         h('button', { type: 'button', class: 'ghost', onclick: () => dlg.close() }, 'Close')),
-      h('p', { class: 'dlg-note' }, 'Each machine has its own line: its items start one after the other, when the GPUs they wait for are free '
+      h('p', { class: 'dlg-note' }, 'Each machine has its own line (this machine and the server the launcher runs on are one): its items start one after the other, when the GPUs they wait for are free '
         + '(whole GPUs: nothing runs there; or at least the memory asked, counting what your running jobs asked for). A GPU just given counts as taken for 5 minutes. '
         + 'Change an item\'s settings in place; Start now starts it at once on the GPUs you pick. Add items with "Add to Queue" next to Launch.'),
-      last.note ? h('p', { class: 'q-note' + (last.paused ? ' paused' : '') }, last.paused ? 'Paused: nothing starts until you resume.' + (last.note !== 'paused' ? ` ${last.note}` : '') : last.note) : '',
-      h('p', { class: 'q-gpuline hint' }, ...(last.gpus ? ['GPUs of this machine:', ...last.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: memTitle(g) }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available${Math.max(g.peak_mib || 0, g.asked_mib || 0) > g.mine_mib ? ` (${gib(Math.max(g.peak_mib || 0, g.asked_mib || 0))} GiB held by your jobs)` : ''}`))]
-        : [last.gpus_note || ''])),
-      ...Object.entries(last.server_gpus || {}).map(([name, x]) => h('p', { class: 'q-gpuline hint' }, ...(x.gpus
-        ? [`GPUs of ${name}:`, ...x.gpus.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: memTitle(g) }, `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available${Math.max(g.peak_mib || 0, g.asked_mib || 0) > g.mine_mib ? ` (${gib(Math.max(g.peak_mib || 0, g.asked_mib || 0))} GiB held by your jobs)` : ''}`))]
-        : [x.note || `GPUs of ${name} unknown`]))),
-      items.length ? h('ol', { class: 'q-list' }, ...items.map((it, i) => itemRow(it, i, items, sugg))) : h('p', { class: 'empty' }, 'The queue is empty.')));
+      last.paused ? h('p', { class: 'q-note paused' }, 'Every line is paused: nothing starts until you resume.') : '',
+      ...lineSections(items, sugg)));
+  }
+
+  /* one section per machine: its GPUs, its note, its own Pause / Resume and Clear, and its items in order */
+  function gpuLine(list, note) {
+    return h('p', { class: 'q-gpuline hint' }, ...(list ? ['GPUs:', ...list.map((g) => h('span', { class: 'q-gpu-s ' + (g.free ? 'free' : 'busy'), title: memTitle(g) },
+      `${g.index} ${g.free ? 'free' : g.why} · ${gib(g.avail_mib)} GiB available${Math.max(g.peak_mib || 0, g.asked_mib || 0) > g.mine_mib ? ` (${gib(Math.max(g.peak_mib || 0, g.asked_mib || 0))} GiB held by your jobs)` : ''}`))]
+      : [note || 'GPUs unknown']));
+  }
+
+  function lineSections(items, sugg) {
+    if (!items.length) return [h('p', { class: 'empty' }, 'The queue is empty.')];
+    const keys = [...new Set(items.map(lineOf))].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)));
+    return keys.map((key) => {
+      const mine = items.map((it, i) => [it, i]).filter(([it]) => lineOf(it) === key);
+      const waiting = mine.filter(([it]) => it.status === 'waiting').length;
+      const done = mine.filter(([it]) => it.status === 'started' || it.status === 'failed').length;
+      const paused = last.paused || (last.paused_lines || []).includes(key);
+      const note = (last.line_notes || {})[key];
+      const gl = key ? last.server_gpus?.[key] : { gpus: last.gpus, note: last.gpus_note };
+      return h('section', { class: 'q-line' + (paused ? ' paused' : '') },
+        h('div', { class: 'q-line-head' }, h('h4', {}, lineName(key)),
+          h('span', { class: 'hint' }, `${waiting} waiting${done ? ` · ${done} done` : ''}`),
+          paused ? h('span', { class: 'q-status manual' }, 'Paused') : '',
+          h('span', { class: 'sp' }),
+          last.paused ? '' : h('button', { type: 'button', class: 'tiny ghost', title: paused ? 'Let its items start again' : 'Nothing of this line starts until you resume it (the other lines go on)',
+            onclick: () => act(paused ? 'resume_line' : 'pause_line', null, key) }, paused ? 'Resume' : 'Pause'),
+          done ? h('button', { type: 'button', class: 'tiny ghost', title: 'Remove the started and failed items of this line', onclick: () => act('clear', null, key) }, `Clear ${done} Done`) : ''),
+        waiting && gl ? gpuLine(gl.gpus, gl.note) : '',
+        note && !paused ? h('p', { class: 'q-note' }, note) : '',
+        h('ol', { class: 'q-list' }, ...mine.map(([it, i]) => itemRow(it, i, items, sugg))));
+    });
   }
 
   function open() {
