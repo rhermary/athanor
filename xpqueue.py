@@ -182,29 +182,74 @@ def _machine(server, local):
 
 
 CONTAINER = re.compile(r"\b[0-9a-f]{64}\b")          # docker start prints the full id of the job's container
-_RUNNING = {}                                    # machine (None: this one) -> (time, {container ids} or None)
+_RUNNING = {}                                    # machine (None: this one) -> (time, {container id: job} or None)
 RUNNING_S = 15
+JOBS_SCRIPT = ('echo "@@UID $(id -u)"; ids=$(docker ps -q --no-trunc 2>/dev/null); '
+               "[ -n \"$ids\" ] && docker inspect --format '@@C {{.Id}} {{.Config.User}} {{json .Config.Env}}' $ids; exit 0")
 
 
 def _running(server):
-    """The ids of the containers running on this machine (server None) or on `server` (over its Connect connection),
-    asked at most every RUNNING_S; None when unknown (not connected, no docker)."""
+    """Your containers running on this machine (server None) or on `server` (over its Connect connection), asked at
+    most every RUNNING_S: {container id: {xp, gpus: [indices its devices variable gives it]}}; None when unknown (not
+    connected, no docker)."""
     hit = _RUNNING.get(server)
     if hit and time.time() - hit[0] < RUNNING_S:
         return hit[1]
+    jobs = None
     try:
+        cfg = core.load()
         if server is None:
-            argv = ["docker", "ps", "-q", "--no-trunc"]
+            argv = ["bash", "-c", JOBS_SCRIPT]
         else:
-            sv = remote.server(core.load(), server)
-            argv = remote.ssh_argv(sv, "docker ps -q --no-trunc") if remote.connected(sv) else None
+            sv = remote.server(cfg, server)
+            argv = remote.ssh_argv(sv, JOBS_SCRIPT) if remote.connected(sv) else None
         r = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False,
                            stdin=subprocess.DEVNULL) if argv else None
-        ids = set(r.stdout.split()) if r is not None and r.returncode == 0 else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        ids = None
-    _RUNNING[server] = (time.time(), ids)
-    return ids
+        if r is not None and r.returncode == 0 and "@@UID " in r.stdout:
+            jobs, uid, prefix = {}, None, cfg["project"]["env_prefix"]
+            for ln in r.stdout.splitlines():
+                if ln.startswith("@@UID "):
+                    uid = ln.split()[1]
+                elif ln.startswith("@@C "):
+                    parts = ln.split(" ", 3)
+                    if len(parts) < 4 or parts[2].split(":")[0] != uid:
+                        continue
+                    try:
+                        env = dict(e.split("=", 1) for e in json.loads(parts[3]) or [] if "=" in e)
+                    except ValueError:
+                        env = {}
+                    dev = next((v for k, v in env.items() if k.startswith(prefix) and k.upper().endswith("DEVICES")), "")
+                    idx, _ = parse_devices(dev)
+                    jobs[parts[1]] = {"xp": env.get(f"{prefix}SETTINGS__EXPERIMENT") or parts[1][:12], "gpus": idx or []}
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        jobs = None
+    _RUNNING[server] = (time.time(), jobs)
+    return jobs
+
+
+def _holders(machine):
+    """GPU index -> [(container id, XP)] of your containers running on `machine` (None: this one) that were given it."""
+    out = {}
+    for cid, j in (_running(machine) or {}).items():
+        for g in j["gpus"]:
+            out.setdefault(g, []).append((cid, j["xp"]))
+    return out
+
+
+_PEAK = {}                                       # (machine, GPU) -> (container ids on it, most MiB they used together)
+
+
+def _peak(machine, i, cids, mine):
+    """The most memory your containers on GPU `i` used together since that set of containers last changed (one
+    started or ended), `mine` being what they use now: a job between two checkpoints counts with what it used."""
+    key = (machine, i)
+    if not cids:
+        _PEAK.pop(key, None)
+        return mine
+    old = _PEAK.get(key)
+    peak = max(old[1], mine) if old and old[0] == cids else mine
+    _PEAK[key] = (cids, peak)
+    return peak
 
 
 HISTORY = ".queue-history.json"                  # container (12) -> the queue item that started it: for Requeue
@@ -303,19 +348,22 @@ def _reserved(items, server, local=None):
     return out
 
 
-def _state(i, name, used, total, busy, reserved, mine=0):
-    """A GPU for the queue. free: for an item that wants a whole GPU (no process, under FREE_MIB used, not given to an
-    item lately); avail_mib: for an item that asks for some free memory: the total, minus what the others use (used
-    minus `mine`: your processes), minus what your jobs on it asked for, or use when it is more (an item that took the
-    whole GPU lately: 0)."""
+def _state(i, name, used, total, busy, reserved, mine=0, held=(), peak=0):
+    """A GPU for the queue. free: for an item that wants a whole GPU: no process, under FREE_MIB used, not given to a
+    queue item lately, and not given to one of your containers still running (`held`: [(id, XP)], even between two
+    steps of its loop). avail_mib: for an item that asks for some free memory: the total, minus what the others use
+    (used minus `mine`: your processes), minus the most your containers on it used since they run together (`peak`) or
+    what your queued jobs on it asked for when more; 0 when a queue item took it whole lately."""
     res = reserved.get(i, [])
     asked = [m for _, m in res if m]
     why = ("a process runs on it" if busy else f"{int(used)} MiB used" if used >= FREE_MIB
+           else f"used by your job {', '.join(x for _, x in held)} (between two steps)" if held
            else f"just given to {', '.join(x for x, _ in res)}" if res else "")
-    avail = 0 if any(m is None for _, m in res) else max(0, int((total or 0) - used - max(0, sum(asked) - mine)))
+    hold = max(mine, peak, sum(asked))
+    avail = 0 if any(m is None for _, m in res) else max(0, int((total or 0) - (used - mine) - hold))
     return {"index": i, "name": name, "free": not why, "why": why, "mem_used": used, "mem_total": total,
-            "avail_mib": avail, "mine_mib": mine, "asked_mib": sum(asked),
-            "given": [{"xp": x, "mib": m} for x, m in res]}
+            "avail_mib": avail, "mine_mib": mine, "asked_mib": sum(asked), "peak_mib": peak,
+            "held_by": [x for _, x in held], "given": [{"xp": x, "mib": m} for x, m in res]}
 
 
 _REMOTE_GPUS = {}                                # server -> (time, states, note): ssh is asked at most every CACHE_S
@@ -339,9 +387,15 @@ def server_gpu_states(cfg, items, server):
         return None, note
     reserved = _reserved(items, server)
     me = (remote.server(cfg, server).get("user") or getpass.getuser())
-    return [_state(int(g["index"]), g["name"], g.get("mem_used") or 0, g.get("mem_total"), bool(g.get("processes")),
-                   reserved, sum(p.get("mem") or 0 for p in g.get("processes") or [] if p.get("user") == me))
-            for g in smi], ""
+    holders = _holders(server)
+    out = []
+    for g in smi:
+        i = int(g["index"])
+        mine = sum(p.get("mem") or 0 for p in g.get("processes") or [] if p.get("user") == me)
+        held = holders.get(i, [])
+        out.append(_state(i, g["name"], g.get("mem_used") or 0, g.get("mem_total"), bool(g.get("processes")), reserved,
+                          mine, held, _peak(server, i, frozenset(c for c, _ in held), mine)))
+    return out, ""
 
 
 def gpu_states(items, local=None):
@@ -355,11 +409,16 @@ def gpu_states(items, local=None):
         return None, "GPUs of this machine unknown: nvidia-smi is not available"
     with_proc = {a["gpu_uuid"] for a in apps}
     reserved = _reserved(items, None, local)
-    mine = _mine_local(apps) if reserved else {}
-    return [_state(int(g["index"]), g["name"], gpus._num(g["memory.used"]) or 0,  # pylint: disable=protected-access
-                   gpus._num(g["memory.total"]), g["gpu_uuid"] in with_proc, reserved,  # pylint: disable=protected-access
-                   mine.get(g["gpu_uuid"], 0))
-            for g in smi], ""
+    holders = _holders(None)
+    mine = _mine_local(apps) if reserved or holders else {}
+    out = []
+    for g in smi:
+        i, m = int(g["index"]), mine.get(g["gpu_uuid"], 0)
+        held = holders.get(i, [])
+        out.append(_state(i, g["name"], gpus._num(g["memory.used"]) or 0,  # pylint: disable=protected-access
+                          gpus._num(g["memory.total"]), g["gpu_uuid"] in with_proc, reserved, m,  # pylint: disable=protected-access
+                          held, _peak(None, i, frozenset(c for c, _ in held), m)))
+    return out, ""
 
 
 def _mine_local(apps):
