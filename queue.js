@@ -22,7 +22,7 @@
     if (!b || !last) return;
     const waiting = last.items.filter((x) => x.status === 'waiting' && !x.manual).length;
     const manual = last.items.filter((x) => x.status === 'waiting' && x.manual).length;
-    b.textContent = `Queue${waiting ? ` (${waiting} waiting)` : ''}${manual ? ` (${manual} manual)` : ''}${last.paused && waiting ? ' - paused' : ''}`;
+    b.textContent = `Queue${waiting ? ` (${waiting} waiting)` : ''}${manual ? ` (${manual} manual)` : ''}${last.items.some((x) => x.status === 'waiting' && (last.paused_lines || []).includes(x.line ?? '')) ? ' - paused' : ''}`;
   }
 
   async function refresh() {
@@ -277,14 +277,17 @@
       h('div', { class: 'pk-head' }, h('h3', { id: 'q-title' }, 'Queue'),
         h('span', { class: 'hint' }, `${waiting} waiting · checked every ${last.poll_s} s`),
         h('span', { class: 'sp' }),
-        h('button', { type: 'button', class: 'ghost', title: last.paused ? 'Let every line start its items again' : 'Nothing starts on any machine until you resume',
-          onclick: () => act(last.paused ? 'resume' : 'pause') }, last.paused ? 'Resume All' : 'Pause All'),
+        (() => {
+          const lines = [...new Set(['', ...items.map(lineOf)])];
+          const all = lines.every((k) => (last.paused_lines || []).includes(k));
+          return h('button', { type: 'button', class: 'ghost', title: all ? 'Let every machine start its items again' : 'Pause every machine (each one can be resumed on its own)',
+            onclick: () => act(all ? 'resume' : 'pause') }, all ? 'Resume All' : 'Pause All');
+        })(),
         done ? h('button', { type: 'button', class: 'ghost', title: 'Remove the started and failed items of every line', onclick: () => act('clear') }, `Clear All ${done} Done`) : '',
         h('button', { type: 'button', class: 'ghost', onclick: () => dlg.close() }, 'Close')),
       h('p', { class: 'dlg-note' }, 'Each machine has its own line (this machine and the server the launcher runs on are one): its items start one after the other, when the GPUs they wait for are free '
         + '(whole GPUs: nothing runs there; or at least the memory asked, counting what your running jobs asked for). A GPU just given counts as taken for 5 minutes. '
         + 'Change an item\'s settings in place; Start now starts it at once on the GPUs you pick. Add items with "Add to Queue" next to Launch.'),
-      last.paused ? h('p', { class: 'q-note paused' }, 'Every line is paused: nothing starts until you resume.') : '',
       ...lineSections(items, sugg)));
   }
 
@@ -302,7 +305,7 @@
       const mine = items.map((it, i) => [it, i]).filter(([it]) => lineOf(it) === key);
       const waiting = mine.filter(([it]) => it.status === 'waiting').length;
       const done = mine.filter(([it]) => it.status === 'started' || it.status === 'failed').length;
-      const paused = last.paused || (last.paused_lines || []).includes(key);
+      const paused = (last.paused_lines || []).includes(key);
       const note = (last.line_notes || {})[key];
       const gl = key ? last.server_gpus?.[key] : { gpus: last.gpus, note: last.gpus_note };
       return h('section', { class: 'q-line' + (paused ? ' paused' : '') },
@@ -310,7 +313,7 @@
           h('span', { class: 'hint' }, `${waiting} waiting${done ? ` · ${done} done` : ''}`),
           paused ? h('span', { class: 'q-status manual' }, 'Paused') : '',
           h('span', { class: 'sp' }),
-          last.paused ? '' : h('button', { type: 'button', class: 'tiny ghost', title: paused ? 'Let its items start again' : 'Nothing of this line starts until you resume it (the other lines go on)',
+          h('button', { type: 'button', class: 'tiny ghost', title: paused ? 'Let its items start again' : 'Nothing of this line starts until you resume it (the other lines go on)',
             onclick: () => act(paused ? 'resume_line' : 'pause_line', null, key) }, paused ? 'Resume' : 'Pause'),
           done ? h('button', { type: 'button', class: 'tiny ghost', title: 'Remove the started and failed items of this line', onclick: () => act('clear', null, key) }, `Clear ${done} Done`) : ''),
         waiting && gl ? gpuLine(gl.gpus, gl.note) : '',
@@ -325,7 +328,7 @@
       dlg.addEventListener('close', () => { clearInterval(timer); timer = null; });
       document.body.append(dlg);
     }
-    dlg.replaceChildren(h('p', { class: 'empty' }, 'Reading the queue...'));
+    dlg.replaceChildren(h('div', { class: 'q-wrap' }, h('p', { class: 'empty' }, 'Reading the queue...')));
     dlg.showModal();
     refresh();
     clearInterval(timer);

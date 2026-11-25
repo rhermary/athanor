@@ -51,8 +51,11 @@ def _load():
         data = json.loads(_path().read_text())
     except (OSError, ValueError):
         data = {}
-    return {"paused": bool(data.get("paused")), "items": list(data.get("items") or []), "note": data.get("note", ""),
-            "paused_lines": list(data.get("paused_lines") or []), "line_notes": dict(data.get("line_notes") or {})}
+    out = {"paused": False, "items": list(data.get("items") or []), "note": data.get("note", ""),
+           "paused_lines": list(data.get("paused_lines") or []), "line_notes": dict(data.get("line_notes") or {})}
+    if data.get("paused"):                          # the pause of the whole queue, from before: each line paused
+        out["paused_lines"] = sorted(set(out["paused_lines"]) | {"", *(it.get("server") or "" for it in out["items"])})
+    return out
 
 
 def line_of(item, local):
@@ -650,11 +653,12 @@ def act(action, item_id=None, devices=None, value=None):
         data = _load()
         items = data["items"]
         i = next((k for k, it in enumerate(items) if it["id"] == item_id), None)
-        local = here(core.load())
-        if action in ("pause", "resume"):                   # every line
-            data["paused"] = action == "pause"
-            if action == "resume":
-                data["paused_lines"] = []
+        cfg = core.load()
+        local = here(cfg)
+        if action in ("pause", "resume"):                   # every line: this machine, each server, those with items
+            every = {"", *(line_of({"server": sv["name"]}, local) for sv in core.active_servers(cfg)),
+                     *(line_of(it, local) for it in items)}
+            data["paused_lines"] = sorted(every) if action == "pause" else []
         elif action in ("pause_line", "resume_line"):       # value: the line ("" this machine, else a server)
             lines = set(data["paused_lines"]) - {str(value or "")}
             data["paused_lines"] = sorted(lines | ({str(value or "")} if action == "pause_line" else set()))
