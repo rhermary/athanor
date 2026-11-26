@@ -1119,3 +1119,12 @@ dialog.sshdlg { width: min(900px, 96vw); }
   border: 1px solid var(--accent); box-shadow: 0 4px 14px rgba(0, 0, 0, .18); }
 .rs-updating { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); animation: rs-glow 1.2s ease-in-out infinite; }
 @keyframes rs-glow { 50% { box-shadow: 0 4px 14px rgba(0, 0, 0, .18), 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); } }
+/* drop-downs: our own arrow, 10px from the right edge (the browser's one sits against it) */
+select:not([multiple]):not([size]) {
+  -webkit-appearance: none; -moz-appearance: none; appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%) !important;
+  background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55% !important;
+  background-size: 5px 5px, 5px 5px !important;
+  background-repeat: no-repeat !important;
+  padding-right: 28px !important;
+}
