@@ -281,12 +281,16 @@ def describe(runs):
         classes = {i: _classes(v) for i, v in vals.items()}
         flat = {i: dict(_leaves(v)) for i, v in vals.items()}
         if len(set(classes.values())) > 1:
-            # values that differ between runs with the same classes
+            # the values that differ between runs with the same classes (depth 1 / depth 4 of a PerceiverAdapter),
+            # shown for every run that has them: also where they are the same for all the runs of its classes
+            groups = {c: [i for i in ids if classes[i] == c] for c in set(classes.values())}
+            varying = {path for same in groups.values() for path in {p for i in same for p in flat[i]}
+                       if path and path[-1] not in ("class_path", "cls")
+                       and len({repr(flat[i].get(path, "-")) for i in same}) > 1}
             extra = {i: [] for i in ids}
-            for c in set(classes.values()):
-                same = [i for i in ids if classes[i] == c]
-                for path in sorted({p for i in same for p in flat[i]}, key=str):
-                    if path and path[-1] not in ("class_path", "cls") and len({repr(flat[i].get(path, "-")) for i in same}) > 1:
+            for same in groups.values():
+                for path in sorted(varying, key=str):
+                    if any(path in flat[i] for i in same):
                         leaf = next((x for x in reversed(path) if not x.startswith("[") and x != "init_args"), name)
                         for i in same:
                             extra[i].append(f"{leaf} {_short(flat[i].get(path, '-'))}")
