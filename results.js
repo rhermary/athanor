@@ -12,7 +12,9 @@
   const OTHER = '(other)';
   try { R.view = localStorage.getItem('xp-results-view') || 'table'; } catch (e) { /* storage unavailable */ }
 
-  const conf = () => R.data.config;
+  // the settings shown: the ones the last answer used, with the changes not saved and read back yet on top (a click
+  // shows at once, and the next click builds on it)
+  const conf = () => (R.pending ? { ...R.data.config, ...R.pending } : R.data.config);
   const lay = () => conf().layout;
   const fmt = (x) => (x == null ? '' : x.toFixed(lay().digits));
   const metricList = () => Object.entries(conf().metrics).map(([key, label]) => ({ key, label }));
@@ -29,19 +31,36 @@
     if (!s) { s = { id: conf().selection, title: conf().selection_title }; sels.push(s); }
     return s;
   }
-  async function saveResults(patch) {
-    try {
-      await commit((c) => {
-        const x = c.xps.find((y) => y.name === st.xp);
-        x.results = x.results || {};
-        for (const [k, v] of Object.entries(patch)) {
-          if (TOP.includes(k)) { if (v === undefined) delete x.results[k]; else x.results[k] = v; } else selectionIn(x)[k] = v;
+  /* the changes are saved one after the other, each on top of the previous ones (two quick clicks: both kept), then
+     the runs are read again; a click while it saves or reads is added to the next round */
+  let saving = null, again = false;
+  function saveResults(patch) {
+    R.pending = { ...(R.pending || {}), ...patch };
+    paint();                                      // shown at once, marked as updating
+    if (saving) { again = true; return saving; }
+    saving = (async () => {
+      try {
+        for (;;) {
+          const p = R.pending;
+          again = false;
+          await commit((c) => {
+            const x = c.xps.find((y) => y.name === st.xp);
+            x.results = x.results || {};
+            for (const [k, v] of Object.entries(p)) {
+              if (TOP.includes(k)) { if (v === undefined) delete x.results[k]; else x.results[k] = v; } else selectionIn(x)[k] = v;
+            }
+          });
+          if (again) continue;
+          R.out = {};
+          await load(false);
+          if (!again) break;
         }
-      });
-      R.out = {};
-      await load(false);
-    } catch (e) { status(e.message, true); }
+      } catch (e) { status(e.message, true); }
+      finally { R.pending = null; saving = null; paint(); }
+    })();
+    return saving;
   }
+  const updating = () => !!(R.pending || R.loading);
 
   const setLayout = (patch) => saveResults({ layout: { ...lay(), ...patch } });
   const saveMetrics = (list) => saveResults({ metrics: list });
@@ -1156,6 +1175,7 @@
     const head = h('div', { class: 'rs-head' }, h('h2', {}, 'Results'),
       R.data ? h('span', { class: 'hint' }, `${R.data.config.experiment}: ${R.data.runs.length} runs from the filter`) : '',
       h('span', { class: 'sp' }), sourceSwitch(),
+      updating() ? h('span', { class: 'rs-updating', role: 'status' }, R.pending ? 'Applying your change…' : 'Reading the runs…') : '',
       h('button', { type: 'button', class: 'ghost', onclick: () => { R.out = {}; load(true); } }, R.loading ? 'Loading...' : 'Refresh'));
     if (R.switchError) {
       box.replaceChildren(head, switchNote(), h('button', { type: 'button', class: 'ghost', onclick: () => { R.switchError = ''; load(true); } },
@@ -1194,7 +1214,8 @@
       body = h('div', { class: 'rs-two' }, left, scriptPane(R.view));
     }
     const scrolls = keepScroll(box);
-    box.replaceChildren(head, selectionStrip(), controls(), readmeBox(), note, body);
+    box.replaceChildren(head, selectionStrip(), controls(), readmeBox(), note,
+      updating() ? h('div', { class: 'rs-stale', title: 'Being updated: this is the table before your change' }, body) : body);
     scrolls();
   }
 
@@ -1232,7 +1253,7 @@
   const MARKS_S = 15;
   let marksBusy = false;
   setInterval(async () => {
-    if (marksBusy || R.tab !== 'results' || R.view !== 'table' || !R.data?.summary || R.loading || document.hidden || !st.xp
+    if (marksBusy || R.pending || R.tab !== 'results' || R.view !== 'table' || !R.data?.summary || R.loading || document.hidden || !st.xp
       || document.querySelector('#results :is(input, textarea, select):focus, dialog[open]')) return;   // not while typing
     marksBusy = true;
     const gen = loadGen, data = R.data;
