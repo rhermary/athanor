@@ -1172,7 +1172,9 @@
     }
     const s = R.data.summary;
     const others = conf().dimensions.filter((d) => R.data.counts[d.name]?.[OTHER]).map((d) => `${d.name}: ${R.data.counts[d.name][OTHER]} run(s) match no value`);
-    const note = h('p', { class: 'hint' }, `${s.n_runs} runs shown` + (others.length ? `; ${others.join('; ')}` : '') + '.');
+    const pruned = s.all_rows > s.rows_shown && lay().missing !== false
+      ? `; rows: the ${s.rows_shown} combinations of ${s.rows.join(', ')} that some run has (all ${s.all_rows.toLocaleString()} would be too many to show, missing ones included)` : '';
+    const note = h('p', { class: 'hint' }, `${s.n_runs} runs shown` + pruned + (others.length ? `; ${others.join('; ')}` : '') + '.');
     let body;
     if (R.view.startsWith('v:') && !curView()) R.view = 'table';           // a view deleted meanwhile
     const view = curView();

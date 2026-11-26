@@ -387,6 +387,9 @@ def label_runs(runs, dims):
 
 # --------------------------------------------------------------------------- summary: mean / std / n per cell
 
+MAX_ALL_ROWS = 200                               # rows per panel up to which every combination is shown, runs or not
+
+
 def summary(runs, order, cfg):
     """{panels: [{value, rows: [{values, cells: {column: {metric: {mean, sd, n}}}}], best}], columns, rows, metrics}."""
     lay, metrics = cfg["layout"], cfg["metrics"] or {}
@@ -404,12 +407,23 @@ def summary(runs, order, cfg):
     missing = lay.get("missing", True)
     panels_v = [p for p in shown(panel) if missing or any(get(r, panel) == p for r in runs)]
     cols_v = [c for c in shown(column) if missing or any(get(r, column) == c for r in runs)]
-    out = []
-    for p in panels_v:
-        in_p = [r for r in runs if get(r, panel) == p]
+    # the rows: every combination of the row dimensions' values when there are few (a row without runs can be marked),
+    # else only the combinations some run has (in any panel): 8 dimensions of 2-10 values are millions of rows
+    size = 1
+    for d in rows:
+        size *= len(shown(d))
+    if missing and size <= MAX_ALL_ROWS:
         combos = [[]]
         for d in rows:
             combos = [c + [v] for c in combos for v in shown(d)]
+    else:
+        rank = {d: {v: i for i, v in enumerate(shown(d))} for d in rows}
+        seen = {tuple(r.get(d) for d in rows) for r in runs}
+        combos = sorted((list(c) for c in seen if all(v in rank[d] for d, v in zip(rows, c))),
+                        key=lambda c: [rank[d][v] for d, v in zip(rows, c)])
+    out = []
+    for p in panels_v:
+        in_p = [r for r in runs if get(r, panel) == p]
         prow = []
         for combo in combos:
             match = [r for r in in_p if all(r.get(d) == v for d, v in zip(rows, combo))]
@@ -435,7 +449,7 @@ def summary(runs, order, cfg):
         if prow or missing:
             out.append({"value": p, "rows": prow, "best": best})
     return {"panels": out, "columns": cols_v, "panel": panel, "column": column, "rows": rows,
-            "metrics": metrics, "n_runs": len(runs)}
+            "metrics": metrics, "n_runs": len(runs), "all_rows": size, "rows_shown": len(combos)}
 
 
 # --------------------------------------------------------------------------- LaTeX table
