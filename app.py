@@ -722,6 +722,19 @@ def api_containers():
     return jsonify(containers.listing(core.load()))
 
 
+@app.post("/api/containers/stop")
+def api_containers_stop():
+    """Stop one of your containers: body {server (as /api/containers names it), id}. Checked again, logged."""
+    body = request.get_json(force=True)
+    cfg = core.load()
+    try:
+        where, steps = containers.stop_steps(cfg, str(body.get("server") or ""), str(body.get("id") or ""))
+    except ValueError as err:
+        return jsonify(error=str(err)), 400
+    res = actions.run("container_stop", where, f"{where}: {steps[0]['label']}", steps)
+    return jsonify(result={k: v for k, v in res.items() if k != "steps"}, steps=res["steps"])
+
+
 @app.get("/api/ssh")
 def api_ssh():
     """The ssh connections open from here (sshconn.py) and whether your ssh agent answers."""

@@ -1155,3 +1155,4 @@ dialog.ctdlg { width: min(1200px, 97vw); }
 .ct-table th:nth-child(1) { width: 120px; } .ct-table th:nth-child(2) { width: 25%; } .ct-table th:nth-child(3) { width: 110px; }
 .ct-table th:nth-child(4) { width: 24%; } .ct-table th:nth-child(6) { width: 56px; }
 .ct-table td:nth-child(2) b { overflow-wrap: anywhere; }
+.ct-table th:nth-child(7) { width: 96px; }
