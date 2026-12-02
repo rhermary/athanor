@@ -35,12 +35,13 @@ import mlflow_ui
 import picker
 import preview
 import results
+import containers
 import sources
 import sshconn
 import xpconfigs
 
 LAUNCH_WAIT_S = 30  # how long a launch waits for the script before reporting "still running"
-PAGES = {"index.html", "app.js", "editors.js", "argpicker.js", "gpus.js", "results.js", "router.js", "queue.js", "servers.js", "jobs.js", "sshconn.js", "app.css", "favicon.svg", "favicon.ico", "apple-touch-icon.png"}
+PAGES = {"index.html", "app.js", "editors.js", "argpicker.js", "gpus.js", "results.js", "router.js", "queue.js", "servers.js", "jobs.js", "sshconn.js", "containers.js", "app.css", "favicon.svg", "favicon.ico", "apple-touch-icon.png"}
 
 app = Flask(__name__, static_folder=None)
 app.json.sort_keys = False  # key order matters (order of variables, XPs, options)
@@ -713,6 +714,12 @@ def api_servers_run():
         _CK.pop(sv["name"], None)
     out_extra = {"ckcatalog": ckcache.CATALOG or None} if body["action"] == "ck_read" else {}
     return jsonify(**out_extra, result={k: v for k, v in res.items() if k != "steps"}, steps=res["steps"], server=_server_view(sv, cfg))
+
+
+@app.get("/api/containers")
+def api_containers():
+    """The containers running on each server, with their type (containers.py)."""
+    return jsonify(containers.listing(core.load()))
 
 
 @app.get("/api/ssh")
