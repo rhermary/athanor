@@ -37,7 +37,9 @@ import mlflow_ui
 import picker
 import preview
 import results
+import containers
 import sources
+import sshconn
 import xpconfigs
 
 LAUNCH_WAIT_S = 30  # how long a launch waits for the script before reporting "still running"
@@ -422,7 +424,8 @@ def api_report_marks():
 
     def run():
         cfg = core.load()
-        return jsonify(marks.for_results(cfg, sel, results.report_config(cfg, sel)))
+        conf = results.report_config(cfg, sel)
+        return jsonify(marks.for_results(cfg, sel, conf, results.parent_labels(conf)))
     return _report_errors(run)
 
 
@@ -781,6 +784,43 @@ def api_servers_run():
     return jsonify(**out_extra, result={k: v for k, v in res.items() if k != "steps"}, steps=res["steps"], server=_server_view(sv, cfg))
 
 
+@app.get("/api/containers")
+def api_containers():
+    """The containers running on each server, with their type (containers.py)."""
+    return jsonify(containers.listing(core.load()))
+
+
+@app.post("/api/containers/stop")
+def api_containers_stop():
+    """Stop one of your containers: body {server (as /api/containers names it), id}. Checked again, logged."""
+    body = request.get_json(force=True)
+    cfg = core.load()
+    try:
+        where, steps = containers.stop_steps(cfg, str(body.get("server") or ""), str(body.get("id") or ""))
+    except ValueError as err:
+        return jsonify(error=str(err)), 400
+    res = actions.run("container_stop", where, f"{where}: {steps[0]['label']}", steps)
+    return jsonify(result={k: v for k, v in res.items() if k != "steps"}, steps=res["steps"])
+
+
+@app.get("/api/ssh")
+def api_ssh():
+    """The ssh connections open from here (sshconn.py) and whether your ssh agent answers."""
+    return jsonify(sshconn.view(core.load()))
+
+
+@app.post("/api/ssh/close")
+def api_ssh_close():
+    """Close a GPU reader connection or stop an ssh command: body {id} (from /api/ssh). Logged like the other actions."""
+    cfg = core.load()
+    try:
+        server, label, steps = sshconn.close_steps(cfg, request.get_json(force=True).get("id"))
+    except ValueError as err:
+        return jsonify(error=str(err)), 400
+    res = actions.run("ssh_close", server, f"{server or 'this machine'}: {label}", steps)
+    return jsonify(result={k: v for k, v in res.items() if k != "steps"}, steps=res["steps"], **sshconn.view(cfg))
+
+
 @app.get("/api/actions")
 def api_actions():
     """The action log, newest first (?server=, ?kind=)."""
@@ -827,6 +867,18 @@ def api_jobs_past_log():
     return jsonify(text=jobs.past_log(core.load(), str(body.get("server") or ""), str(body.get("name") or "")))
 
 
+@app.post("/api/jobs/requeue")
+def api_jobs_requeue():
+    """Queue a past job again, as it was launched: body {server (none: this machine), name (its kept output)}."""
+    body = request.get_json(force=True)
+    xpqueue.start_thread()
+    try:
+        item, how = jobs.requeue(core.load(), str(body.get("server") or ""), str(body.get("name") or ""))
+    except (ValueError, OSError, subprocess.TimeoutExpired) as err:
+        return jsonify(error=str(err)), 400
+    return jsonify(item={k: v for k, v in item.items() if k != "script"}, how=how)
+
+
 @app.post("/api/jobs/vars")
 def api_jobs_vars():
     """The variables of a running job as its task has them now (loop values included): body {server, id}."""
@@ -862,13 +914,13 @@ def api_queue():
 
 @app.post("/api/queue/add")
 def api_queue_add():
-    """Queue the selection: body {sel, mode: auto | fixed, count, manual, server (to run it there)}. Its script is
+    """Queue the selection: body {sel, mode: auto | fixed, count, manual, server (to run it there), min_free_gib}. Its script is
     written now, the devices at start."""
     body = request.get_json(force=True)
     xpqueue.start_thread()
     try:
         item = xpqueue.add(core.load(), body["sel"], body.get("mode") or "auto", body.get("count"), bool(body.get("manual")),
-                           str(body.get("server") or "") or None)
+                           str(body.get("server") or "") or None, body.get("min_free_gib"))
     except (ValueError, KeyError) as err:
         return jsonify(error=str(err)), 400
     return jsonify(item={k: v for k, v in item.items() if k != "script"}, queue=xpqueue.view())
@@ -876,10 +928,11 @@ def api_queue_add():
 
 @app.post("/api/queue/act")
 def api_queue_act():
-    """Body {action: remove | up | down | retry | start | manual | auto | pause | resume | clear, id, devices}."""
+    """Body {action: remove | up | down | retry | start | manual | auto | min_free | pause | resume | clear, id, devices,
+    value (min_free: GiB)}."""
     body = request.get_json(force=True)
     try:
-        xpqueue.act(str(body.get("action")), body.get("id"), body.get("devices"))
+        xpqueue.act(str(body.get("action")), body.get("id"), body.get("devices"), body.get("value"))
     except ValueError as err:
         return jsonify(error=str(err)), 400
     return jsonify(xpqueue.view(True))

@@ -76,6 +76,16 @@
 
   const STATE = { running: ['ok', 'Running'], done: ['ok', 'Done'], failed: ['bad', 'Failed'], unknown: ['off', 'No exit status'] };
 
+  async function requeue(p, j, b) {
+    b.disabled = true;
+    try {
+      const r = await api('/api/jobs/requeue', { server: p.server || '', name: j.name });
+      const it = r.item;
+      status(`Requeued ${j.xp} (${it.server ? `on ${it.server}` : 'this machine'}, ${it.mode === 'fixed' ? `GPUs ${JSON.stringify(it.fixed)}` : `${it.count} GPU(s)`}${it.min_free_mib ? `, ${Math.round(it.min_free_mib / 102.4) / 10} GiB free each` : ''}), from ${r.how}`);
+      b.textContent = 'Requeued';
+    } catch (e) { status(e.message, true); b.disabled = false; }
+  }
+
   function pastRow(p, j) {
     const k = `${p.server || ''}\u0000${j.name}`;
     const [cls, text] = STATE[j.state] || ['off', j.state];
@@ -88,6 +98,9 @@
         h('div', { class: 'q-acts' }, h('button', { type: 'button', class: 'tiny', 'aria-pressed': String(pastOpen[k] !== undefined), onclick: () => showPast(p, j) },
           pastOpen[k] !== undefined ? 'Hide Output' : 'Output'),
           pastOpen[k] !== undefined ? refreshBtn(k, () => readPast(p, j)) : '',
+          j.state === 'failed' || j.state === 'unknown' ? h('button', { type: 'button', class: 'tiny',
+            title: 'Queue it again as it was launched (same script and options; its GPUs chosen by the queue). It goes to the end of the queue',
+            onclick: (e) => requeue(p, j, e.currentTarget) }, 'Requeue') : '',
           h('button', { type: 'button', class: 'tiny', title: j.hidden ? 'List it again in Past Jobs' : 'Seen: stop listing it (the log file is kept)',
             onclick: () => setHidden(p, [j], !j.hidden) }, j.hidden ? 'Unhide' : 'Hide'))),
       pastOpen[k] !== undefined ? h('pre', { class: 'j-logs', 'data-out': outTag(k) }, pastOpen[k]) : '');

@@ -135,9 +135,9 @@ dialog.wide { width: min(820px, 94vw); }
 .dfield > label { display: grid; gap: 4px; }
 .dlg-note, .dlg-hint { margin: 0; font-size: 12px; color: var(--mute); }
 .pairs { display: grid; gap: 8px; }
-.pair { display: grid; grid-template-columns: 76px minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
+.pair { display: grid; grid-template-columns: 14px 76px minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
 .pair input { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 13px; }
-.pair-hint { grid-column: 2 / -1; font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--mute); word-break: break-all; }
+.pair-hint { grid-column: 3 / -1; font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--mute); word-break: break-all; }
 .pair-hint:empty { display: none; }
 header { flex-wrap: wrap; }
 .field { min-width: 0; }
@@ -207,7 +207,7 @@ dialog.picker { width: min(1000px, 96vw); }
 
 /* checks: what the program does with a variable (option dialog and picker) */
 .pairs-bar { display: flex; flex-wrap: wrap; gap: 8px; }
-.pair-check { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; color: var(--mute); padding: 4px 8px; border-radius: 6px; background: var(--bg); }
+.pair-check { grid-column: 3 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; color: var(--mute); padding: 4px 8px; border-radius: 6px; background: var(--bg); }
 .pair-check[hidden], .pair-check:empty { display: none; }
 .pair-status { align-self: start; height: 31px; padding: 0 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--mute); font: 700 10px/1 system-ui, sans-serif; letter-spacing: .04em; cursor: pointer; white-space: nowrap; }
 .pair-status:disabled { cursor: default; border-style: dashed; }
@@ -1043,3 +1043,116 @@ header #reload { padding: 5px 12px; font-size: 13px; border-radius: 8px; }
 .src-wrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .src-nofiles { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warn-ink, #93600a);
   background: color-mix(in srgb, #e0a100 16%, var(--panel)); white-space: nowrap; cursor: help; }
+
+/* reordering the options of a block: a handle on the left of each option */
+.rows.sortable .row { padding-left: 24px; }
+.rows.sortable .lb-row { padding-left: 24px; }
+.opt-grip { position: absolute; left: 3px; top: 50%; transform: translateY(-50%); z-index: 1; padding: 2px 3px; border-radius: 4px;
+  color: var(--mute); cursor: grab; font-size: 13px; line-height: 1; user-select: none; opacity: .45; }
+.item:hover .opt-grip, .opt-grip:focus-visible { opacity: 1; }
+.opt-grip:hover, .opt-grip:focus-visible { color: var(--ink); background: var(--bg); outline: 2px solid var(--accent); outline-offset: 0; }
+.item.opt-moving { opacity: .45; }
+.item.opt-before .row { box-shadow: 0 -3px 0 0 var(--accent); }
+.item.opt-after .row { box-shadow: 0 3px 0 0 var(--accent); }
+
+/* reordering the variables: of an option in its card (drag one onto another), and in the editor (a handle per variable) */
+.bv.var-before { box-shadow: 0 -3px 0 0 var(--accent); }
+.bv.var-after { box-shadow: 0 3px 0 0 var(--accent); }
+.pair-grip { align-self: start; padding-top: 7px; color: var(--mute); cursor: grab; font-size: 13px; line-height: 1; user-select: none; text-align: center; opacity: .5; }
+.pair:hover .pair-grip, .pair-grip:focus-visible { opacity: 1; }
+.pair-grip:hover, .pair-grip:focus-visible { color: var(--ink); outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+.pair.pair-moving { opacity: .45; }
+.pair.pair-before { box-shadow: 0 -3px 0 0 var(--accent); }
+.pair.pair-after { box-shadow: 0 3px 0 0 var(--accent); }
+
+/* SSH Connections dialog (sshconn.js) */
+dialog.sshdlg { width: min(900px, 96vw); }
+.ssh-item { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); display: grid; gap: 4px; }
+.ssh-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ssh-kind { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; background: var(--bg); color: var(--mute); }
+.ssh-kind.connect { background: var(--sel); color: var(--accent); }
+.ssh-kind.command { background: color-mix(in srgb, var(--warn-ink) 14%, var(--panel)); color: var(--warn-ink); }
+.ssh-uses { margin: 0; padding-left: 18px; font-size: 12px; }
+.ssh-effect { font-size: 12px; }
+.ssh-cmd summary { font-size: 11.5px; color: var(--mute); cursor: pointer; }
+.ssh-cmd code { display: block; font-size: 11px; white-space: pre-wrap; word-break: break-all; margin-top: 2px; }
+.ssh-from code, .ssh-chain code, .ssh-agent-list code { font-size: 11px; word-break: break-all; }
+.ssh-from, .ssh-chain { font-size: 12px; margin: 0; }
+.ssh-agents summary { font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.ssh-agent-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; font-size: 12.5px; }
+.ssh-agent-list > li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.ssh-agent-list > li.used { border-color: var(--accent); }
+.ssh-keys { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+.q-mem { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; }
+.q-memin { width: 6.5em; padding: 1px 6px; font-size: 12px; }
+
+/* queue items (queue.js): head, options, settings (label | explicit mode + value), Start now */
+.q-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.q-head .sp { flex: 1; }
+.q-head .q-pos { font-size: 13px; min-width: 2.2em; text-align: left; }
+.q-xp { font-size: 14px; }
+.q-settings { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 6px 10px; align-items: center; padding: 8px 10px; border-radius: 6px; background: var(--bg); }
+.q-lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--mute); }
+.q-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.q-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.q-seg button { border: 0; border-radius: 0; padding: 2px 10px; font-size: 12px; background: var(--panel); color: var(--ink, inherit); cursor: pointer; }
+.q-seg button + button { border-left: 1px solid var(--line); }
+.q-seg button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+.q-numwrap { display: inline-flex; align-items: center; gap: 6px; }
+.q-num { width: 5.5em; padding: 2px 6px; font-size: 12.5px; }
+.q-now { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 10px; }
+.q-item .q-acts .tiny { min-width: 2em; }
+/* selected switches and GPUs in the queue: blue text on a light tint, not a solid blue block */
+.q-seg button[aria-pressed="true"] { background: var(--sel); color: var(--accent); font-weight: 700; box-shadow: inset 0 -2px 0 var(--accent); }
+.q-gpu[aria-pressed="true"] { background: var(--sel); border-color: var(--accent); color: var(--accent); opacity: 1; box-shadow: inset 0 0 0 1px var(--accent); }
+.q-num { background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 4px; }
+.q-line { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.q-line.paused { border-style: dashed; }
+.q-line-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.q-line-head h4 { margin: 0; font-size: 14px; }
+.q-line-head .sp { flex: 1; }
+.rs-updating { font-size: 12px; font-weight: 600; color: var(--accent); padding: 2px 10px; border-radius: 999px; background: var(--sel); animation: rs-pulse 1.2s ease-in-out infinite; }
+@keyframes rs-pulse { 50% { opacity: .55; } }
+.rs-stale { opacity: .5; transition: opacity .15s; pointer-events: none; }
+/* always in view while Results applies a change or reads the runs, wherever the page is scrolled */
+.rs-updating { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 6px 16px; font-size: 13px;
+  border: 1px solid var(--accent); box-shadow: 0 4px 14px rgba(0, 0, 0, .18); }
+.rs-updating { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); animation: rs-glow 1.2s ease-in-out infinite; }
+@keyframes rs-glow { 50% { box-shadow: 0 4px 14px rgba(0, 0, 0, .18), 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); } }
+/* drop-downs: our own arrow, 10px from the right edge (the browser's one sits against it) */
+select:not([multiple]):not([size]) {
+  -webkit-appearance: none; -moz-appearance: none; appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%) !important;
+  background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55% !important;
+  background-size: 5px 5px, 5px 5px !important;
+  background-repeat: no-repeat !important;
+  padding-right: 28px !important;
+}
+
+/* Containers dialog (containers.js) */
+dialog.ctdlg { width: min(1200px, 97vw); }
+.ct-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ct-places { display: grid; gap: 10px; }
+.ct-place { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.ct-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ct-table th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--mute); font-weight: 700; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.ct-table td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ct-table tr:last-child td { border-bottom: 0; }
+.ct-image { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-info { font-size: 12px; }
+.ct-type { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; border: 1px solid currentColor; }
+.ct-type.database { color: #2b6cb0; }
+.ct-type.athanor { color: var(--accent); }
+.ct-type.devcontainer { color: #7b4bb3; }
+.ct-type.xp { color: #2a7d2a; }
+.ct-type.other { color: var(--mute); }
+@media (prefers-color-scheme: dark) {
+  .ct-type.database { color: #7fb2ff; }
+  .ct-type.devcontainer { color: #c39bf5; }
+  .ct-type.xp { color: #6fd36f; }
+}
+.ct-table { table-layout: fixed; }
+.ct-table th:nth-child(1) { width: 120px; } .ct-table th:nth-child(2) { width: 25%; } .ct-table th:nth-child(3) { width: 110px; }
+.ct-table th:nth-child(4) { width: 24%; } .ct-table th:nth-child(6) { width: 56px; }
+.ct-table td:nth-child(2) b { overflow-wrap: anywhere; }
+.ct-table th:nth-child(7) { width: 96px; }

@@ -12,7 +12,9 @@
   const OTHER = '(other)';
   try { R.view = localStorage.getItem('xp-results-view') || 'table'; } catch (e) { /* storage unavailable */ }
 
-  const conf = () => R.data.config;
+  // the settings shown: the ones the last answer used, with the changes not saved and read back yet on top (a click
+  // shows at once, and the next click builds on it)
+  const conf = () => (R.pending ? { ...R.data.config, ...R.pending } : R.data.config);
   const lay = () => conf().layout;
   const fmt = (x) => (x == null ? '' : x.toFixed(lay().digits));
   const metricList = () => Object.entries(conf().metrics).map(([key, label]) => ({ key, label }));
@@ -29,19 +31,36 @@
     if (!s) { s = { id: conf().selection, title: conf().selection_title }; sels.push(s); }
     return s;
   }
-  async function saveResults(patch) {
-    try {
-      await commit((c) => {
-        const x = c.xps.find((y) => y.name === st.xp);
-        x.results = x.results || {};
-        for (const [k, v] of Object.entries(patch)) {
-          if (TOP.includes(k)) { if (v === undefined) delete x.results[k]; else x.results[k] = v; } else selectionIn(x)[k] = v;
+  /* the changes are saved one after the other, each on top of the previous ones (two quick clicks: both kept), then
+     the runs are read again; a click while it saves or reads is added to the next round */
+  let saving = null, again = false;
+  function saveResults(patch) {
+    R.pending = { ...(R.pending || {}), ...patch };
+    paint();                                      // shown at once, marked as updating
+    if (saving) { again = true; return saving; }
+    saving = (async () => {
+      try {
+        for (;;) {
+          const p = R.pending;
+          again = false;
+          await commit((c) => {
+            const x = c.xps.find((y) => y.name === st.xp);
+            x.results = x.results || {};
+            for (const [k, v] of Object.entries(p)) {
+              if (TOP.includes(k)) { if (v === undefined) delete x.results[k]; else x.results[k] = v; } else selectionIn(x)[k] = v;
+            }
+          });
+          if (again) continue;
+          R.out = {};
+          await load(false);
+          if (!again) break;
         }
-      });
-      R.out = {};
-      await load(false);
-    } catch (e) { status(e.message, true); }
+      } catch (e) { status(e.message, true); }
+      finally { R.pending = null; saving = null; paint(); }
+    })();
+    return saving;
   }
+  const updating = () => !!(R.pending || R.loading);
 
   const setLayout = (patch) => saveResults({ layout: { ...lay(), ...patch } });
   const saveMetrics = (list) => saveResults({ metrics: list });
@@ -713,11 +732,15 @@
   function marksOf(vals) {
     const M2 = R.data.marks || { marks: [], cleared: [] };
     return M2.marks.filter((m) => compatible(m.cell, vals)
-      && (m.kind === 'manual' || !M2.cleared.some((c) => compatible(c, vals) && compatible(c, m.cell))));
+      && (m.kind === 'manual' || !M2.cleared.some((c) => compatible(c.cell || c, vals) && compatible(c.cell || c, m.cell)
+        && (m.when || '') <= (c.when || '9999'))));   // a clear hides what was launched (or queued) before it
   }
   async function toggleMark(vals, on) {
     try { await api('/api/report/mark', { sel: selq(), cell: vals, on }); } catch (e) { status(e.message, true); return; }
-    load(false);
+    // only the marks changed: re-read them (not the runs) and repaint, the tables keep their scroll
+    const gen = loadGen, data = R.data;
+    try { const m = await api('/api/report/marks', { sel: selq() }); if (gen === loadGen && R.data === data) { data.marks = m; paint(); } }
+    catch (e) { load(false); }
   }
   const markText = (ms) => ms.map((m) => (m.kind === 'manual' ? `Marked by hand${m.when ? `, ${m.when}` : ''}`
     : m.kind === 'queued' ? `Queued for ${m.server} (${m.where})${m.when ? `, ${m.when}` : ''}`
@@ -1152,6 +1175,7 @@
     const head = h('div', { class: 'rs-head' }, h('h2', {}, 'Results'),
       R.data ? h('span', { class: 'hint' }, `${R.data.config.experiment}: ${R.data.runs.length} runs from the filter`) : '',
       h('span', { class: 'sp' }), sourceSwitch(),
+      updating() ? h('span', { class: 'rs-updating', role: 'status' }, R.pending ? 'Applying your change…' : 'Reading the runs…') : '',
       h('button', { type: 'button', class: 'ghost', onclick: () => { R.out = {}; load(true); } }, R.loading ? 'Loading...' : 'Refresh'));
     if (R.switchError) {
       box.replaceChildren(head, switchNote(), h('button', { type: 'button', class: 'ghost', onclick: () => { R.switchError = ''; load(true); } },
@@ -1168,7 +1192,9 @@
     }
     const s = R.data.summary;
     const others = conf().dimensions.filter((d) => R.data.counts[d.name]?.[OTHER]).map((d) => `${d.name}: ${R.data.counts[d.name][OTHER]} run(s) match no value`);
-    const note = h('p', { class: 'hint' }, `${s.n_runs} runs shown` + (others.length ? `; ${others.join('; ')}` : '') + '.');
+    const pruned = s.all_rows > s.rows_shown && lay().missing !== false
+      ? `; rows: the ${s.rows_shown} combinations of ${s.rows.join(', ')} that some run has (all ${s.all_rows.toLocaleString()} would be too many to show, missing ones included)` : '';
+    const note = h('p', { class: 'hint' }, `${s.n_runs} runs shown` + pruned + (others.length ? `; ${others.join('; ')}` : '') + '.');
     let body;
     if (R.view.startsWith('v:') && !curView()) R.view = 'table';           // a view deleted meanwhile
     const view = curView();
@@ -1187,7 +1213,24 @@
         R.view === 'plot' ? previewPlotPane() : previewTable());
       body = h('div', { class: 'rs-two' }, left, scriptPane(R.view));
     }
-    box.replaceChildren(head, selectionStrip(), controls(), readmeBox(), note, body);
+    const scrolls = keepScroll(box);
+    box.replaceChildren(head, selectionStrip(), controls(), readmeBox(), note,
+      updating() ? h('div', { class: 'rs-stale', title: 'Being updated: this is the table before your change' }, body) : body);
+    scrolls();
+  }
+
+  /* the scroll of the scrollable parts of the Results (the tables of each panel, ...), put back after a repaint: by
+     their order among the elements of the same class */
+  function keepScroll(box) {
+    const kept = [...box.querySelectorAll('.rs-scroll, .rs-side, .rs-runs-view, .rs-figs')]
+      .filter((el) => el.scrollLeft || el.scrollTop)
+      .map((el) => ({ cls: el.className, i: [...box.getElementsByClassName(el.classList[0])].indexOf(el), x: el.scrollLeft, y: el.scrollTop }));
+    return () => {
+      for (const k of kept) {
+        const el = box.getElementsByClassName(k.cls.split(' ')[0])[k.i];
+        if (el && el.className === k.cls) { el.scrollLeft = k.x; el.scrollTop = k.y; }
+      }
+    };
   }
 
   let loadGen = 0;                                // a newer load (or another database) drops the older answer
@@ -1210,7 +1253,7 @@
   const MARKS_S = 15;
   let marksBusy = false;
   setInterval(async () => {
-    if (marksBusy || R.tab !== 'results' || R.view !== 'table' || !R.data?.summary || R.loading || document.hidden || !st.xp
+    if (marksBusy || R.pending || R.tab !== 'results' || R.view !== 'table' || !R.data?.summary || R.loading || document.hidden || !st.xp
       || document.querySelector('#results :is(input, textarea, select):focus, dialog[open]')) return;   // not while typing
     marksBusy = true;
     const gen = loadGen, data = R.data;

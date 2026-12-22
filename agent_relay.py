@@ -9,8 +9,16 @@ The listening socket is created with mode 600, in a folder start.sh makes with m
 When the agent stops answering (the VS Code window it came from was closed: VS Code gives each window its own
 /tmp/vscode-ssh-auth-<id>.sock; or the ssh -A session: /tmp/ssh-<id>/agent.<pid>), the other agents of those kinds are
 tried, newest first, and the first one that answers is used from then on. start.sh agent points it at a given one.
+
+Every STATUS_S seconds (and when it changes agent) it writes LISTEN_SOCKET.json, for the launcher's SSH Connections
+dialog: the machine it runs on, the agent it uses, and every agent of those kinds that answers, with its keys (type,
+SHA256 fingerprint, comment) and where it comes from (a VS Code window; an ssh -A session and the address it came
+from). Only the keys' public part is read.
 """
+import base64
 import glob
+import hashlib
+import json
 import os
 import socket
 import struct
@@ -47,7 +55,7 @@ class Agent:
     PATTERNS = ("/tmp/vscode-ssh-auth-*.sock", "/tmp/ssh-*/agent.*")
 
     def __init__(self, path):
-        self.path, self.checked = path, 0.0
+        self.path, self.checked, self.changed = path, 0.0, False
 
     @staticmethod
     def _answers(path):
@@ -81,10 +89,141 @@ class Agent:
         others.sort(key=lambda p: os.stat(p).st_mtime if os.path.exists(p) else 0, reverse=True)
         for p in others[:400]:
             if self._answers(p):
+                self.changed = True
                 print(f"agent_relay: the agent of {self.path} does not answer: using {p}", file=sys.stderr, flush=True)
                 self.path, self.checked = p, time.time()
                 return self._open(p)
         return None
+
+
+STATUS_S = 20
+
+
+def _keys(path):
+    """[{type, fingerprint, comment}] of the agent at `path` (its answer to "list your keys"), or None."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(3)
+    try:
+        s.connect(path)
+        s.sendall(struct.pack(">IB", 1, 11))
+        data = b""
+        while len(data) < 4 or len(data) < 4 + struct.unpack(">I", data[:4])[0]:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        return None
+    finally:
+        s.close()
+    if len(data) < 9 or data[4] != 12:
+        return None
+    out, i, n = [], 9, struct.unpack(">I", data[5:9])[0]
+
+    def string(at):
+        size = struct.unpack(">I", data[at:at + 4])[0]
+        return data[at + 4:at + 4 + size], at + 4 + size
+    try:
+        for _ in range(n):
+            blob, i = string(i)
+            comment, i = string(i)
+            kind = blob[4:4 + struct.unpack(">I", blob[:4])[0]]          # the blob starts with the key type
+            fp = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+            out.append({"type": kind.decode(errors="replace"), "fingerprint": f"SHA256:{fp}",
+                        "comment": comment.decode(errors="replace")})
+    except (struct.error, IndexError):
+        pass
+    return out
+
+
+def _tcp_peers(pid):
+    """[{local, remote}] of the established TCP connections of process `pid` (an ssh -A session: `remote` is where it
+    came from; an ssh client: the server)."""
+    inodes = set()
+    try:
+        for fd in os.listdir(f"/proc/{pid}/fd"):
+            link = os.readlink(f"/proc/{pid}/fd/{fd}")
+            if link.startswith("socket:["):
+                inodes.add(link[8:-1])
+    except OSError:
+        return []
+
+    def addr(hexa):
+        ip, port = hexa.split(":")
+        raw = bytes.fromhex(ip)
+        if len(raw) == 4:
+            text = socket.inet_ntop(socket.AF_INET, raw[::-1])
+        else:
+            text = socket.inet_ntop(socket.AF_INET6, b"".join(raw[k:k + 4][::-1] for k in range(0, 16, 4)))
+            text = text[7:] if text.startswith("::ffff:") else text
+        return f"{text}:{int(port, 16)}"
+    out = []
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = open(table, encoding="ascii").read().splitlines()[1:]
+        except OSError:
+            continue
+        for ln in lines:
+            f = ln.split()
+            if len(f) > 9 and f[9] in inodes and f[3] == "01":          # established
+                out.append({"local": addr(f[1]), "remote": addr(f[2])})
+    return out
+
+
+def _origin(path):
+    if os.path.basename(path).startswith("vscode-ssh-auth-"):
+        return {"kind": "vscode", "text": "lent by VS Code through its remote connection to this machine"}
+    pid = path.rsplit(".", 1)[-1]
+    peers = _tcp_peers(pid) if pid.isdigit() else []
+    return {"kind": "ssh", "pid": int(pid) if pid.isdigit() else None, "peers": peers,
+            "text": f"lent by an ssh -A login (sshd pid {pid})" + (f" from {peers[0]['remote']}" if peers else "")}
+
+
+def write_status(listen, agent, started):
+    """LISTEN_SOCKET.json: what the launcher's SSH Connections dialog shows of the agents."""
+    seen = []
+    paths = [p for pat in Agent.PATTERNS for p in glob.glob(pat)]
+    paths.sort(key=lambda p: os.stat(p).st_mtime if os.path.exists(p) else 0, reverse=True)
+    real = set()
+    for p in dict.fromkeys([agent.path] + paths[:400]):
+        if os.path.realpath(p) in real:                     # a link to an agent already listed
+            continue
+        keys = _keys(p)
+        if keys is None and p != agent.path:
+            continue
+        real.add(os.path.realpath(p))
+        try:
+            since = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.lstat(p).st_mtime))
+        except OSError:
+            since = ""
+        seen.append({"path": p, "real": os.path.realpath(p), "answers": keys is not None, "keys": keys or [],
+                     "since": since, "used": p == agent.path, **_origin(p)})
+    out = {"host": socket.gethostname(), "container": os.path.exists("/.dockerenv"), "pid": os.getpid(),
+           "started": started, "listen": listen, "agent": agent.path,
+           "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "every_s": STATUS_S, "agents": seen}
+    tmp = f"{listen}.json.tmp"
+    old = os.umask(0o177)
+    try:
+        with open(tmp, "w", encoding="utf8") as f:
+            json.dump(out, f, indent=1)
+        os.replace(tmp, f"{listen}.json")
+    except OSError:
+        pass
+    finally:
+        os.umask(old)
+
+
+def _status_loop(listen, agent, started):
+    while True:
+        try:
+            write_status(listen, agent, started)
+        except Exception as err:  # pylint: disable=broad-except  # never stops the relay
+            print(f"agent_relay: status: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
+        for _ in range(STATUS_S * 2):
+            if agent.changed:
+                agent.changed = False
+                break
+            time.sleep(0.5)
 
 
 def main(argv):
@@ -109,6 +248,7 @@ def main(argv):
     finally:
         os.umask(old)
     listener.listen(16)
+    threading.Thread(target=_status_loop, args=(path, agent, time.strftime("%Y-%m-%d %H:%M")), daemon=True).start()
     while True:
         client, _ = listener.accept()
         upstream = agent.connect()
