@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Athanor</title>
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="alternate icon" href="/favicon.ico">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/app.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="favicon.ico">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div class="app" id="app">
@@ -27,11 +27,12 @@
       <button class="icon" id="toggle" type="button" aria-label="Toggle experiments panel" aria-expanded="true">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
       </button>
-      <h1 class="brand"><img src="/favicon.svg" alt="" width="24" height="24">Athanor</h1>
+      <h1 class="brand"><img src="favicon.svg" alt="" width="24" height="24">Athanor</h1>
       <span class="xpname" id="xpname"></span>
       <span class="seg tools" role="group" aria-label="Configuration">
         <button id="template" type="button">Template</button>
         <button id="settings" type="button">Settings</button>
+        <button id="connection" type="button" title="Address and token of the launcher this page uses">Connection</button>
       </span>
       <button class="ghost" id="reload" type="button">Reload Config</button>
     </header>
@@ -69,14 +70,15 @@
 
 <dialog id="dlg"><form id="dlgform"></form></dialog>
 
-<script src="/editors.js"></script>
-<script src="/app.js"></script>
-<script src="/argpicker.js"></script>
-<script src="/gpus.js"></script>
-<script src="/results.js"></script>
-<script src="/queue.js"></script>
-<script src="/jobs.js"></script>
-<script src="/servers.js"></script>
-<script src="/router.js"></script>
+<script src="build.js"></script>
+<script src="editors.js"></script>
+<script src="app.js"></script>
+<script src="argpicker.js"></script>
+<script src="gpus.js"></script>
+<script src="results.js"></script>
+<script src="queue.js"></script>
+<script src="jobs.js"></script>
+<script src="servers.js"></script>
+<script src="router.js"></script>
 </body>
 </html>

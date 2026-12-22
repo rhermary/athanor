@@ -44,12 +44,80 @@ function setValue(el, v) {
 
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'x';
 
+/* ---------- the launcher this page talks to ----------
+   The page is served by the launcher itself (the API is at the same address) or by another site, GitHub Pages: then
+   the API is at the address set here (default http://localhost:5925, an ssh tunnel to the server). Either way every
+   request carries the launcher's token (access.py). Both are kept in this browser, for this site only. The link that
+   start.sh prints sets them: <page>#token=...&api=... (removed from the address at once; never sent to a server).
+   URLs that cannot carry a header (images, links opened in a new tab, the MLflow frame) carry a ticket instead. */
+const SERVER = (() => {
+  const K_API = 'athanor.api', K_TOKEN = 'athanor.token';
+  const get = (k) => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
+  const put = (k, v) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* unavailable */ } };
+  const clean = (u) => String(u || '').trim().replace(/\/+$/, '');
+  const hosted = /\.github\.io$/.test(location.hostname);       // served by GitHub Pages, not by the launcher
+  const DEFAULT_API = hosted ? 'http://localhost:5925' : '';
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (p.has('token') || p.has('api')) {
+    if (p.has('token')) put(K_TOKEN, p.get('token').trim());
+    if (p.has('api')) put(K_API, clean(p.get('api')));
+    p.delete('token'); p.delete('api');
+    const rest = p.toString();
+    history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : ''));
+  }
+  let ticket = null, asking = false;
+  const S = {
+    base: () => clean(get(K_API)) || DEFAULT_API,
+    label: () => S.base() || location.origin,
+    token: () => get(K_TOKEN),
+    headers: () => (S.token() ? { 'X-Athanor-Token': S.token() } : {}),
+    /* a URL of the launcher for an <img>, a link or a frame (no header possible): with the ticket */
+    url(path) {
+      const t = ticket && ticket.ticket;
+      return S.base() + path + (t ? (path.includes('?') ? '&' : '?') + 'ticket=' + encodeURIComponent(t) : '');
+    },
+    /* the ticket, renewed an hour before it expires */
+    async ticket() {
+      if (!ticket || ticket.expires * 1000 - Date.now() < 3600e3) ticket = await api('/api/ticket');
+      return ticket;
+    },
+    /* address and token of the launcher; saving reloads the page */
+    edit(why = '') {
+      if (asking) return;
+      asking = true;
+      dlg.addEventListener('close', () => { asking = false; }, { once: true });
+      openDialog({
+        title: 'Launcher',
+        fields: [
+          ...(why ? [{ type: 'note', label: why }] : []),
+          { key: 'api', label: 'Address', value: get(K_API), mono: true, placeholder: DEFAULT_API || location.origin,
+            hint: hosted ? 'Where the launcher answers from this computer: http://localhost:<port> through an ssh tunnel '
+              + '(ssh -N -L 5925:127.0.0.1:5925 <server>), or its https address on your Tailscale network.'
+              : 'Empty: this address. Set it only to use another launcher from this page.' },
+          { key: 'token', label: 'Token', value: S.token(), mono: true,
+            hint: 'Printed by start.sh (start.sh token prints it again). Kept in this browser only.' },
+        ],
+        submitLabel: 'Save and Reload',
+        onSubmit: async (v) => { put(K_API, clean(v.api)); put(K_TOKEN, v.token.trim()); location.reload(); },
+      });
+    },
+  };
+  return S;
+})();
+
 async function api(path, body, method) {
-  const opts = body !== undefined
-    ? { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-    : undefined;
-  const r = await fetch(path, opts);
+  const opts = { method: method || (body !== undefined ? 'POST' : 'GET'), headers: SERVER.headers() };
+  if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  let r;
+  try {
+    r = await fetch(SERVER.base() + path, opts);
+  } catch (e) {
+    throw new Error(`The launcher at ${SERVER.label()} does not answer (not running, or no ssh tunnel?): ${e.message}`);
+  }
   const data = await r.json().catch(() => ({ error: r.statusText }));
+  if (r.status === 401 && data.auth) {
+    SERVER.edit(SERVER.token() ? 'The launcher refused this token: it changed (start.sh token --new)?' : 'This launcher needs its token.');
+  }
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }

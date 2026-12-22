@@ -7,6 +7,8 @@
 #   tools/experiments-handler/start.sh logs           # its output (docker logs -f: Ctrl+C leaves it running)
 #   tools/experiments-handler/start.sh status | stop  # is it running / stop it (and the MLflow server it started)
 #   tools/experiments-handler/start.sh agent          # lend the ssh agent of this terminal again (no restart)
+#   tools/experiments-handler/start.sh token          # the launcher's token, and the links that give it to a browser
+#   tools/experiments-handler/start.sh token --new    # a new token (the old one stops working at once)
 #   tools/experiments-handler/start.sh --attach       # in this terminal, until Ctrl+C
 #   tools/experiments-handler/start.sh --no-container # with this machine's python, in this terminal (PYTHON=...)
 #   LAUNCHER_IMAGE=me/myproject:1.0 LAUNCHER_PORT=5930 LAUNCHER_BIND=127.0.0.1 tools/experiments-handler/start.sh
@@ -37,6 +39,12 @@
 # servers and has the host's Docker (root on this server): anyone who reaches that port can do the same.
 # LAUNCHER_BIND=127.0.0.1 publishes it on the server's loopback only (then: ssh -L 5925:127.0.0.1:5925 <server>).
 # Its ssh connections are its own: click Connect in Servers after each start.
+#
+# Every request needs the launcher's token (access.py): a random secret in <data>/.launcher/token (mode 600), made at
+# the first start. The page asks for it once per browser; the links printed at the start (and by "start.sh token")
+# give it: the page served by GitHub Pages (https://<owner>.github.io/<repo>/, $ATHANOR_PAGES_URL to change it), with
+# the address of the launcher as seen from your machine (http://localhost:<port>, through the ssh tunnel), or the page
+# served by the launcher itself.
 #
 # In the background, the container keeps running when the terminal closes; the relay of the ssh agent stops with it.
 # It uses the agent of the terminal it was started from; when that one stops answering (the VS Code window closed), the
@@ -79,7 +87,37 @@ start_relay() {
     echo $! > "$relay_pidfile"
 }
 
+token_file="${ATHANOR_TOKEN_FILE:-$state/token}"
+new_token() {
+    mkdir -p "$(dirname "$token_file")"
+    (umask 077; "$py" -c 'import secrets; print(secrets.token_urlsafe(32))' > "$token_file.tmp") && mv "$token_file.tmp" "$token_file"
+}
+# the GitHub Pages address of the launcher's repository: https://<owner>.github.io/<repo>/
+pages_url() {
+    if [[ -n "${ATHANOR_PAGES_URL:-}" ]]; then echo "${ATHANOR_PAGES_URL%/}/"; return; fi
+    local url; url=$(git -C "$handler" remote get-url origin 2>/dev/null || true)
+    if [[ "$url" =~ github\.com[:/]([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$ ]]; then
+        local owner="${BASH_REMATCH[1],,}" repo="${BASH_REMATCH[2]%.git}"
+        echo "https://$owner.github.io/$repo/"
+    fi
+}
+print_links() {   # args: port, bind
+    local tok; tok=$(cat "$token_file")
+    local pages; pages=$(pages_url)
+    echo "token: $tok  (in $token_file; start.sh token --new to change it)"
+    if [[ -n "$pages" ]]; then
+        echo "open once per browser (it keeps the token, then removes it from the address):"
+        echo "  $pages#api=http://localhost:$1&token=$tok"
+        echo "  (with: ssh -N -L $1:127.0.0.1:$1 <this server>, on your machine)"
+    fi
+    if [[ "$2" != 127.0.0.1 ]]; then echo "  or the page served here: http://$(hostname -f 2>/dev/null || hostname):$1/#token=$tok"; fi
+}
+
 case "${1:-}" in
+    token)
+        if [[ "${2:-}" == --new || ! -s "$token_file" ]]; then new_token; echo "new token written: browsers that had the old one ask for this one"; fi
+        print_links "${LAUNCHER_PORT:-5925}" "${LAUNCHER_BIND:-0.0.0.0}"
+        exit 0 ;;
     stop)
         if running; then docker stop --time 20 "$name" >/dev/null; echo "stopped $name"; else echo "$name is not running"; fi
         docker rm --force "$name" >/dev/null 2>&1 || true
@@ -164,6 +202,9 @@ snapshot="${conf[1]:-}"
 volumes=()
 for v in ${conf[2]:-} ${LAUNCHER_VOLUMES:-}; do volumes+=(--volume "$v:$v"); done      # LAUNCHER_VOLUMES: more folders
 for v in ${conf[3]:-}; do volumes+=(--volume "$v:$v:ro"); done
+
+[[ -s "$token_file" ]] || new_token
+export ATHANOR_TOKEN_FILE="$token_file"
 
 if ! $container || [[ -z "$image" ]]; then
     cd "$root"
@@ -250,7 +291,7 @@ docker run "${mode[@]}" --init --pull never --name "$name" --publish "$bind:$por
     --volume "$state/run/passwd:/etc/passwd:ro" --volume /etc/group:/etc/group:ro \
     --volume "$data:$data" --volume /var/run/docker.sock:/var/run/docker.sock \
     "${volumes[@]}" \
-    -e HOME="$state/home" -e XP_ROOT="$snap" -e LAUNCHER_IMAGE="$image" -e LAUNCHER_BIN="$state/bin" "${agent[@]}" \
+    -e HOME="$state/home" -e XP_ROOT="$snap" -e ATHANOR_TOKEN_FILE="$token_file" ${ATHANOR_ORIGINS:+-e ATHANOR_ORIGINS="$ATHANOR_ORIGINS"} -e LAUNCHER_IMAGE="$image" -e LAUNCHER_BIN="$state/bin" "${agent[@]}" \
     "$image" /usr/bin/bash -lc 'export PATH="$LAUNCHER_BIN:$PATH"; cd "$XP_ROOT" && exec python tools/experiments-handler/app.py "$@"' \
     launcher --config "$data/experiments.yaml" --host 0.0.0.0 --port 8000 "${cargs[@]}" > "$out"
 $attach && exit 0
@@ -264,6 +305,7 @@ for _ in $(seq 60); do
     sleep 1
 done
 echo "running in the background, published on $bind:$port of this server  (start.sh logs | status | stop)"
+[[ -s "$token_file" ]] && print_links "$port" "$bind"
 if [[ "$bind" == 127.0.0.1 ]]; then
     echo "from your machine: ssh -L $port:127.0.0.1:$port <this server>, then http://127.0.0.1:$port"
 else

@@ -362,8 +362,8 @@
 
   const ART = { lists: {}, texts: {} };            // selection key -> the artifacts of its runs; text artifacts read
   const selKey = () => JSON.stringify(selq());
-  const artUrl = (run, path, png) => `/api/report/artifact?sel=${encodeURIComponent(JSON.stringify(selq()))}&run=${encodeURIComponent(run)}`
-    + `&path=${encodeURIComponent(path)}${png ? '&as=png' : ''}`;
+  const artUrl = (run, path, png) => SERVER.url(`/api/report/artifact?sel=${encodeURIComponent(JSON.stringify(selq()))}&run=${encodeURIComponent(run)}`
+    + `&path=${encodeURIComponent(path)}${png ? '&as=png' : ''}`);
   const extOf = (p) => (p.match(/\.([A-Za-z0-9]+)$/) || [, ''])[1].toLowerCase();
   const IMG = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'];
   const TEXT = ['yaml', 'yml', 'json', 'csv', 'tsv', 'txt', 'log', 'md', 'py', 'tex'];
@@ -1286,7 +1286,7 @@
 
   async function startMlflow() {
     const box = $('#mlflowtab');
-    if (mlflowReady) { showFrame('/mlflow/'); return; }
+    if (mlflowReady) { showFrame(); return; }
     const gen = ++mlflowGen;                      // another database chosen meanwhile: this start is dropped
     box.replaceChildren(h('div', { class: 'mlflow-bar' }, h('span', { class: 'sp' }), sourceSwitch()),
       h('p', { class: 'empty' }, `Starting the MLflow server${cfg.project.mlflow_image === 'local' ? '' : ' in a container'} on the ${R.source?.label || 'database'} (a few seconds)...`));
@@ -1299,7 +1299,8 @@
       if (gen !== mlflowGen) return;
       if (s.state !== 'running') throw new Error(`MLflow server ${s.state}` + (s.log ? `:\n${s.log}` : ''));
       mlflowReady = true; mlflowImage = s.image || '';
-      showFrame('/mlflow/');
+      await SERVER.ticket();
+      showFrame();
     } catch (e) {
       if (gen !== mlflowGen) return;
       box.replaceChildren(h('div', { class: 'mlflow-bar' }, h('span', { class: 'sp' }), sourceSwitch()),
@@ -1307,10 +1308,12 @@
     }
   }
 
-  function showFrame(base) {
+  // the MLflow UI, through the launcher: the first load carries a ticket (it becomes a cookie of /mlflow/)
+  function showFrame() {
+    const base = SERVER.base() + '/mlflow/';
     const box = $('#mlflowtab');
     let frame = box.querySelector('iframe');
-    const url = base + (pendingHash || '');
+    const url = (frame ? base : SERVER.url('/mlflow/')) + (pendingHash || '');
     pendingHash = null;
     if (!frame) {
       frame = h('iframe', { src: url, title: 'MLflow', class: 'mlflow-frame' });
@@ -1324,7 +1327,7 @@
         R.source?.files === false ? h('span', { class: 'src-nofiles', title: NO_FILES }, "Run files can't be opened") : '',
         h('span', { class: 'sp' }), sourceSwitch(),
         h('button', { type: 'button', class: 'tiny', onclick: () => { frame.src = base + '#/experiments'; } }, 'Experiments'),
-        h('a', { class: 'tiny', href: base, target: '_blank', rel: 'noopener' }, 'Open in a New Tab')), frame);
+        h('a', { class: 'tiny', href: SERVER.url('/mlflow/'), target: '_blank', rel: 'noopener' }, 'Open in a New Tab')), frame);
     } else if (url !== base) frame.src = url;
   }
 

@@ -138,10 +138,37 @@ python app.py --config path/to/your/project/tools/experiments/experiments.yaml  
 - Generated scripts go to `<project>/<scripts_dir>/<XP>/`, base configs written by the app to
   `<project>/<scripts_dir>/<XP>/configs/` (copied into the container by `@@COPY_FILES@@`).
 
-**Security**: the app writes and runs shell scripts, and runs the report scripts it generates; nothing asks who you
-are. `app.py` listens on 127.0.0.1 by default; use `--host 0.0.0.0` only on a network you trust. `start.sh`
-publishes it on every interface of the server (`LAUNCHER_BIND=127.0.0.1` to restrict it), and its container has your
-ssh agent and the host's Docker socket.
+**Security**: the app writes and runs shell scripts, and runs the report scripts it generates; its container has your
+ssh agent and the host's Docker socket. Every request needs the launcher's **token** (`access.py`): a random secret
+in `<data>/.launcher/token` (mode 600; `.launcher/token` next to the settings without the scripts,
+`ATHANOR_TOKEN_FILE` to put it elsewhere), created at the first start. Without it, another user of the server, or any
+web page open in your browser while a tunnel is up, could launch scripts as you. `start.sh` prints it at each start
+with the links that give it to a browser; `start.sh token` prints them again, `start.sh token --new` replaces it (no
+restart; browsers that had the old one ask for the new one). `app.py` listens on 127.0.0.1 by default; `start.sh`
+publishes it on every interface of the server (`LAUNCHER_BIND=127.0.0.1` to restrict it to an ssh tunnel).
+
+### The page on GitHub Pages
+
+The page (`web/`) is static: `.github/workflows/pages.yml` publishes it at each push to `main`
+(Settings > Pages > Source: *GitHub Actions*), at `https://<owner>.github.io/<repo>/`. It talks to a launcher started
+with `start.sh`, at the address set with **Connection** (in this browser only), with its token:
+
+```bash
+ssh -N -L 5925:127.0.0.1:5925 <server>          # on your machine: the launcher at http://localhost:5925
+tools/experiments-handler/start.sh token        # on the server: the link to open once per browser
+#   https://<owner>.github.io/<repo>/#api=http://localhost:5925&token=...   (the page keeps both, then drops them from the address)
+```
+
+- The API accepts the pages of `ATHANOR_ORIGINS` (comma separated), else `https://<owner>.github.io` of the
+  repository the launcher is checked out from (CORS). `ATHANOR_PAGES_URL` changes the address in the printed links.
+- URLs that cannot carry the token (artifact images and files, the MLflow frame) carry a *ticket* instead: made from
+  the token, valid 12 hours, only for reading artifact files and opening the MLflow UI (where it becomes a cookie of
+  `/mlflow/`). In a frame of another site that cookie is partitioned; a browser that refuses it there shows the MLflow
+  UI with *Open in a New Tab* only.
+- The page carries the commit it was published from and warns when the launcher is at another one (pull, start
+  again). The launcher still serves the page itself, at its own address.
+- From a phone, a tunnel is impractical: reach the server on a private network (Tailscale: `tailscale serve` gives it
+  an https address) and set that address in Connection.
 
 Optional: `latex` and `dvisvgm` to show the LaTeX tables compiled; a LaTeX install with `LM Roman` for the PDF figures.
 
@@ -166,10 +193,11 @@ Optional: `latex` and `dvisvgm` to show the LaTeX tables compiled; a LaTeX insta
 | `remote.py`, `actions.py` | servers and their databases over ssh; every action as a list of commands, shown first and logged |
 | `sync.py` | sync of a server's runs, artifacts and checkpoints into the central server's synchronised database |
 | `remote_launch.py` | launches on another server: the copy of the project there, the script, its output |
-| `jobs.py`, `jobs.js` | Jobs: your running containers here and on the connected servers, their output, Stop |
+| `jobs.py`, `web/jobs.js` | Jobs: your running containers here and on the connected servers, their output, Stop |
 | `sources.py` | the database read by the Results and MLflow tabs: local, or the synchronised one (its tunnel) |
 | `db/launch.sh`, `db/serve.sh` | a Postgres database and its MLflow UI in a container: copied to `<launcher>/db` on the server and run by Databases > Start (image chosen at each start) |
 | `xpqueue.py` | queue of experiments (frozen scripts, started when their GPUs are free) |
-| `*.js`, `app.css`, `index.html` | the page (no build step) |
+| `web/` | the page (no build step; `build.js`: the commit it was published from, set by the Pages workflow) |
+| `access.py` | the token, tickets and allowed pages (CORS) |
 | `defaults.yaml`, `template.example.sh` | example settings and script template |
 | `init.sh`, `start.sh`, `agent_relay.py` | set up the data folder of a project; start the app in a container (with the relay that lends it your ssh agent) |

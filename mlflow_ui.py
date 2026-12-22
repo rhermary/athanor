@@ -20,6 +20,8 @@ import urllib.parse
 
 import requests
 
+import access
+
 PREFIX = "/mlflow"
 _LOCK = threading.Lock()
 _STATE = {"proc": None, "port": None, "uri": None, "image": None, "log": None, "started": None, "generation": 0}
@@ -254,7 +256,13 @@ def proxy(flask_request, path):
     if not _alive():
         return [b"MLflow server is not running: open the MLflow tab to start it."], 503, {"Content-Type": "text/plain"}
     url = f"http://127.0.0.1:{_STATE['port']}{PREFIX}/{path}"
-    headers = {k: v for k, v in flask_request.headers if k.lower() not in HOP}
+    headers = {k: v for k, v in flask_request.headers if k.lower() not in HOP and k.lower() != access.HEADER.lower()}
+    if "Cookie" in headers:                                 # the launcher's own cookie is not MLflow's business
+        kept = [c for c in headers["Cookie"].split(";") if c.strip() and not c.strip().startswith(access.COOKIE + "=")]
+        if kept:
+            headers["Cookie"] = ";".join(kept)
+        else:
+            del headers["Cookie"]
     headers["Host"] = f"127.0.0.1:{_STATE['port']}"
     # the page is the launcher's (same origin as this proxy): MLflow (3.5+) refuses a request whose Origin is not its
     # own (403 "Blocked cross-origin request"), e.g. http://<server>:5925 when the launcher is reached by its address

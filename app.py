@@ -14,10 +14,12 @@ import sys
 import copy
 import subprocess
 import threading
+from urllib.parse import urlencode
 
 import yaml
-from flask import Flask, Response, jsonify, request, send_file, send_from_directory
+from flask import Flask, Response, jsonify, redirect, request, send_file, send_from_directory
 
+import access
 import checker
 import core
 import actions
@@ -39,7 +41,10 @@ import sources
 import xpconfigs
 
 LAUNCH_WAIT_S = 30  # how long a launch waits for the script before reporting "still running"
-PAGES = {"index.html", "app.js", "editors.js", "argpicker.js", "gpus.js", "results.js", "router.js", "queue.js", "servers.js", "jobs.js", "app.css", "favicon.svg", "favicon.ico", "apple-touch-icon.png"}
+WEB = core.HERE / "web"                                     # the page (also what GitHub Pages publishes)
+PAGES = {f.name for f in WEB.iterdir() if f.is_file()}
+# reached with a ticket in the URL (no header possible): only reading
+TICKET_PATHS = {"/api/report/artifact"}
 
 app = Flask(__name__, static_folder=None)
 app.json.sort_keys = False  # key order matters (order of variables, XPs, options)
@@ -85,16 +90,79 @@ def _rel(cfg, path):
         return str(path)
 
 
+def _local_host():
+    return request.host.rsplit(":", 1)[0].strip("[]") in ("localhost", "127.0.0.1", "::1")
+
+
+@app.before_request
+def guard():
+    """Every /api/ and /mlflow/ request needs the token (header), or for a few reads a ticket (see access.py)."""
+    path = request.path
+    if not (path.startswith("/api/") or path == "/mlflow" or path.startswith("/mlflow/")):
+        return None                                         # the page itself: nothing secret in it
+    if request.method == "OPTIONS":
+        return Response(status=204)                         # a browser's preflight: answered by cors() below
+    if access.check_token(request.headers.get(access.HEADER)):
+        return None
+    ticket = request.args.get("ticket")
+    if path.startswith("/mlflow"):
+        if access.check_ticket(ticket):                     # opening the UI: the ticket becomes a cookie of /mlflow/
+            query = urlencode([(k, v) for k, v in request.args.items(multi=True) if k != "ticket"])
+            resp = redirect(path + ("?" + query if query else ""), code=303)
+            # sent from inside a frame of another site (GitHub Pages): SameSite=None, which needs Secure (accepted on
+            # https and on localhost), and Partitioned (kept for that site only). Else (http://<server>:port): Lax
+            secure = request.is_secure or _local_host()
+            attrs = "SameSite=None; Secure; Partitioned" if secure else "SameSite=Lax"
+            resp.headers.add("Set-Cookie", f"{access.COOKIE}={ticket}; Path=/mlflow; Max-Age={access.TICKET_S}; HttpOnly; {attrs}")
+            return resp
+        if access.check_ticket(request.cookies.get(access.COOKIE)):
+            return None
+    elif path in TICKET_PATHS and request.method == "GET" and access.check_ticket(ticket):
+        return None
+    return jsonify(error="this launcher needs its token (start.sh token prints it)", auth=True), 401
+
+
+@app.after_request
+def cors(resp):
+    """Let the allowed pages (GitHub Pages) call the API and show the MLflow UI in a frame."""
+    origin = (request.headers.get("Origin") or "").rstrip("/")
+    allowed = access.origins()
+    if origin and origin in allowed:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Access-Control-Allow-Headers"] = f"Content-Type, {access.HEADER}"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+        resp.headers["Access-Control-Max-Age"] = "600"
+        if request.headers.get("Access-Control-Request-Private-Network") == "true":
+            resp.headers["Access-Control-Allow-Private-Network"] = "true"   # Chrome: a public page calling localhost
+    resp.headers.add("Vary", "Origin")
+    if request.path.startswith("/mlflow"):
+        resp.headers.pop("X-Frame-Options", None)
+        resp.headers["Content-Security-Policy"] = "frame-ancestors 'self' " + " ".join(sorted(allowed))
+    return resp
+
+
 @app.get("/")
 def index():
-    return send_from_directory(core.HERE, "index.html")
+    return send_from_directory(WEB, "index.html")
 
 
 @app.get("/<name>")
 def page_file(name):
     if name not in PAGES:
         return jsonify(error="not found"), 404
-    return send_from_directory(core.HERE, name)
+    return send_from_directory(WEB, name)
+
+
+@app.get("/api/version")
+def api_version():
+    """The launcher's commit (the page warns when it was built from another one) and the allowed pages."""
+    return jsonify(commit=access.commit(), origins=sorted(access.origins()))
+
+
+@app.get("/api/ticket")
+def api_ticket():
+    """A ticket for the URLs that cannot carry the token (artifact files, the MLflow frame): {ticket, expires}."""
+    return jsonify(access.new_ticket())
 
 
 @app.get("/api/config")
@@ -827,7 +895,9 @@ if __name__ == "__main__":
                                        "else the example shipped with the app")
     args = ap.parse_args()
     core.configure(args.config, args.template)
-    print(f"settings: {core.CONFIG_PATH}\ntemplate: {core.template_path()}")
+    token_file = access.configure(core.CONFIG_PATH)
+    print(f"settings: {core.CONFIG_PATH}\ntemplate: {core.template_path()}\ntoken: {token_file} (start.sh token prints it)")
+    print(f"pages allowed to call the API: {', '.join(sorted(access.origins())) or 'none (only the page served here)'}")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # so that the MLflow server started here stops too
     xpqueue.start_thread()
     app.run(host=args.host, port=args.port, threaded=True)

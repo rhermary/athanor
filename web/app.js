@@ -118,10 +118,26 @@ function syncSelection() {
 
 async function load() {
   try { cfg = await api('/api/config'); } catch (e) { status(e.message, true); return; }
+  try { await SERVER.ticket(); } catch (e) { status(e.message, true); }
+  setInterval(() => SERVER.ticket().catch(() => {}), 30 * 60e3);    // artifact files and the MLflow frame
+  checkVersion();
   syncSelection();
   draw();
   window.XP_LOADED = true;                            // router.js may load after this (the last script): it checks it
   window.dispatchEvent(new Event('xp-loaded'));       // router.js: apply the address of the page
+}
+
+// a page published from another commit than the launcher's (GitHub Pages, and a server not pulled yet): say so
+async function checkVersion() {
+  const built = window.ATHANOR_BUILD || 'dev';
+  if (built === 'dev') return;
+  try {
+    const { commit } = await api('/api/version');
+    if (commit && commit !== built) {
+      status(`This page is from commit ${built.slice(0, 7)}, the launcher at ${SERVER.label()} from ${commit.slice(0, 7)}: `
+        + 'pull and restart it (start.sh), or some actions may fail', true);
+    }
+  } catch (e) { /* an older launcher: no /api/version */ }
 }
 
 // Apply `mutate` to a copy of the config and save it (the server validates). On failure nothing changes.
@@ -1378,6 +1394,7 @@ $('#runon').addEventListener('change', () => { try { localStorage.setItem('xp-ru
 fillRunOn();
 $('#reload').addEventListener('click', load);
 $('#settings').addEventListener('click', editSettings);
+$('#connection').addEventListener('click', () => SERVER.edit());
 $('#template').addEventListener('click', editTemplate);
 $('#tab-yaml').addEventListener('click', () => setPvTab('yaml'));
 $('#tab-script').addEventListener('click', () => setPvTab('script'));
